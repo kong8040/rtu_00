@@ -157,6 +157,8 @@
 #define RT_USING_SERIAL_V2
 #define RT_SERIAL_BUF_STRATEGY_OVERWRITE
 #define RT_SERIAL_USING_DMA
+#define RT_USING_ADC
+#define RT_USING_ADC_V1
 #define RT_USING_SPI
 #define RT_USING_SPI_ISR
 #define RT_USING_SFUD
@@ -470,6 +472,8 @@
 #define BSP_USING_ON_CHIP_FLASH
 #define BSP_USING_SPI
 #define BSP_USING_SPI2
+#define BSP_USING_ADC
+#define BSP_USING_ADC1
 /* end of On-chip Peripheral Drivers */
 /* end of Hardware Drivers Config */
 
