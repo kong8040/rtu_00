@@ -75,6 +75,17 @@
 - 分区：opt 0x000000(4KB)，cfg 0x001000(8KB)，do_state 0x080000(4KB)，download 0x100000(512KB)，backup 0x180000(512KB)。
 - msh 命令 ext_flash_info 可以查看芯片信息和分区表。
 
+## 以太网（IP101，RMII，Legacy HAL）
+
+- 配置：board/Kconfig 新增 BSP_USING_ETH，它会选上 PHY_USING_IP101 和 BSP_ETH_LEGACY_MODULE_ENABLED。HAL 包的 SConscript 据此编译 Src/Legacy/stm32f4xx_hal_eth.c，和 5.3.0 自带 drv_eth.c 的旧接口一致，不需要改 packages/。
+- stm32f4xx_hal_conf.h 只开 HAL_ETH_LEGACY_MODULE_ENABLED，不开 HAL_ETH_MODULE_ENABLED。模板里 PHY_SR、PHY_SPEED_STATUS、PHY_DUPLEX_STATUS 三个宏只有 ((uint16_t)) 没有数值，会报 4 个 expected expression 错误，必须填值。
+- 引脚：PA1(REF_CLK) PA2(MDIO) PA7(CRS_DV) PB11(TX_EN) PB12(TXD0) PB13(TXD1) PC1(MDC) PC4(RXD0) PC5(RXD1)，AF11，在 HAL_ETH_MspInit 里初始化。PHY 复位 PC13，PHY 地址 1。
+- IP101 寄存器 30 的位定义（J-Link 经 MDIO 实测）：bit0=10M，bit1=100M，bit2=全双工。100M 全双工读到 0x0106，10M 全双工 0x0105，10M 半双工 0x0101。drv_eth.h 用 0x01/0x02/0x04，HAL 宏用 PHY_SPEED_STATUS=0x0001（HAL 把它当作 10M 判断）。
+- 限制：drv_eth.c 初始化时把 MAC 固定为 100M 全双工（MACCR=0xCA0C），链路变化时只记录速度，不重新配置 MAC。对端只支持 10M 或半双工时，PHY 能协商成功但 MAC 不匹配，可能丢包或不通，这一点未实测。现场需要时再改 drv_eth.c。
+- 已验证：静态 IP 下 ping 正常，长时间 ping 和 1400 字节大包无丢包，插拔网线 LINK 状态正确恢复。DHCP 还没在有 DHCP 服务器的网络里验证。
+- 调试用静态 IP：电脑网卡设 192.168.1.10/24，msh 执行 ifconfig e0 192.168.1.30 192.168.1.1 255.255.255.0。
+- 编译警告：sal_low_lvl.h 和 lwip/sockets.h 都定义了 socklen_t，有 3 个重复定义警告，属于内核自带代码，暂不处理。
+
 ## 硬件看门狗（SP706R，WDI=PB1，超时 1.6s）
 
 - 代码在 board/ports/board_wdt/。USE_HARD_WATCHDOG 默认不定义，PB1 不被配置。定义后开机会创建 300ms 的硬定时器（INIT_PREV_EXPORT 阶段）翻转 PB1。msh 命令 board_wdt <0|1> 可以手动启停喂狗。
