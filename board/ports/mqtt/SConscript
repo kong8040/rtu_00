@@ -1,0 +1,20 @@
+import os
+from building import *
+
+cwd = GetCurrentDir()
+core = os.path.join(cwd, '..', '..', '..', 'libraries', 'coreMQTT', 'source')
+core = os.path.normpath(core)
+
+src = []
+path = [cwd]
+
+if GetDepend(['RT_USING_SAL']):
+    src += [os.path.join(core, 'core_mqtt.c'),
+            os.path.join(core, 'core_mqtt_serializer.c'),
+            os.path.join(core, 'core_mqtt_state.c')]
+    src += Glob('*.c')
+    path += [os.path.join(core, 'include'), os.path.join(core, 'interface')]
+
+group = DefineGroup('coreMQTT', src, depend = [''], CPPPATH = path)
+
+Return('group')
