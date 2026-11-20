@@ -52,6 +52,29 @@
 - CS1237：SCK=PB3，DATA=PB4。CD4051 选择：PB9、PE0、PE1。RTD 通道选择：PA15。
 - DS1302：CE=PA4，SCLK=PA5，SDA=PA6。看门狗 WDI：PB1。
 
+## Keil 工程和编译流程
+
+- project.uvprojx、project.uvoptx 是 scons --target=mdk5 的生成产物，不入库（已加入 .gitignore）。克隆仓库后需要自己生成。
+- 每次重新生成后的完整流程：
+  1. 在 Env 里执行 scons --pyconfig-silent（按 .config 重新生成 rtconfig.h；这版 Env 的 menuconfig --silent 会报 defconfig._main 不存在，所以不用它）。
+  2. 执行 scons --target=mdk5 生成 Keil 工程。
+  3. 执行 python remove_c99.py project.uvprojx。生成器会写入 17 处 --c99，armclang 不认，不删会报 17 个 unknown argument 错误。脚本会先备份成 .bak（已忽略）。运行前要关闭 Keil，否则 Keil 退出时会覆盖文件。
+  4. 用 Keil 全量编译（Rebuild）。
+- 命令行编译：D:\Program Files\Keil_v5\core\UV4\UV4.exe -r project.uvprojx -j0 -o 日志文件。
+- 编译器是 ARMCLANG V6.23。rt-thread/components/libc/compilers/common/cwchar.c(117) 有 2 个 wchar_t 比较警告，属于内核自带代码，可以忽略。
+
+## 构建脚本说明
+
+- board/SConscript 的目录遍历循环会跳过 ports。原因是 SConstruct 第 77 行已经单独加载了 board/ports/SConscript，循环再加载一次会让 ports 下的源文件被收集两遍，Keil 工程里出现重名条目（例如 phy_reset.c、spi_flash_init.c），导致自动初始化函数被编译两次。
+- 开了 RT_USING_FAL 后，drv_flash_f4.c 会编译片内 Flash 的 FAL 设备，需要 STM32_FLASH_START_ADRESS_16K/64K/128K 和 FLASH_SIZE_GRANULARITY_16K/64K/128K 这几个宏。它们定义在 board/ports/ext_flash/fal_cfg.h 里。这些片内设备不在 FAL 设备表中，不会被当作分区。
+
+## 外部 Flash（已完成）
+
+- 路径是 board/ports/ext_flash/。不开 BSP_USING_SPI_FLASH 和 BSP_USING_FAL，因为它们会连带选上 SPI1，并编译模板里写死 SPI1、PA4、W25Q128 的文件。
+- SPI2：SCK=PB10，MISO=PB14，MOSI=PB15，CS=PE15，不开 DMA。SFUD 设备名 norflash0，通过 JEDEC ID 或 SFDP 识别芯片，W25Q32 和 W25Q64 共用同一套代码。
+- 分区：opt 0x000000(4KB)，cfg 0x001000(8KB)，do_state 0x080000(4KB)，download 0x100000(512KB)，backup 0x180000(512KB)。
+- msh 命令 ext_flash_info 可以查看芯片信息和分区表。
+
 ## 待核实
 
 - MCU 侧 32.768kHz 晶振是否焊接，决定片内 RTC 选 LSE 还是 LSI。
