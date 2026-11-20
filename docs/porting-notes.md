@@ -86,6 +86,30 @@
 - 调试用静态 IP：电脑网卡设 192.168.1.10/24，msh 执行 ifconfig e0 192.168.1.30 192.168.1.1 255.255.255.0。
 - 编译警告：sal_low_lvl.h 和 lwip/sockets.h 都定义了 socklen_t，有 3 个重复定义警告，属于内核自带代码，暂不处理。
 
+## 4G（EC801E / EG800Z，UART4，at_device EC200X 驱动）
+
+- 代码在 board/ports/cellular/。设备名 ec800（兼容 rtu_s 应用代码），AT 客户端 uart4，电源由 power_ctrl 回调经 board_lte_power() 控制 PA0。power_pin、power_status_pin、wakeup_pin 都填 -1。
+- 开了 AT_DEVICE_EC200X_INIT_ASYN，模块在独立线程里上电初始化，不阻塞启动。
+- msh 命令 cell_at <AT 指令> 可以直接给模块发指令。
+- 修掉了 rtu_s 的两个问题：注册函数被注释掉导致模块从未注册；先给 netdev->status_callback 赋值再判空，模块没注册时会 HardFault。
+- 已验证（EC801E，固件 EC801ECNCGR07A03M02）：SIM 就绪，CSQ 31，+CGREG: 0,1 和 +CEREG: 0,1 都已注册，拿到 IP 和 DNS，ping 223.5.5.5 ec800 和 ping www.baidu.com ec800 正常。
+- 驱动的注册检查只查 AT+CGREG?，EC801E 上没问题。EG800Z 还要实测，如果它只有 +CEREG 是 1/5，需要给驱动加 AT+CEREG? 判断（改动在 packages/ 里，要做成补丁）。
+
+## 网卡选择策略（待实现）
+
+- 现状：RT-Thread 的 NETDEV_USING_AUTO_DEFAULT 只按 LINK_UP 切换默认网卡，不看能否上网。网线插着时 e0 一直 LINK_UP，即使 e0 没有 IP，默认网卡也不会切到 ec800。ping 不指定网卡、SAL socket（包括 coreMQTT）都走默认网卡，所以会连不上。
+- 调试时的办法：ping 指定网卡（ping <地址> ec800），或拔掉网线让 e0 变成 LINK_DOWN。
+- 要实现的策略：
+  1. 按配置项选择优先网卡（以太网优先或 4G 优先），沿用 rtu_s 里 system_cfg.netdev_default 的含义。
+  2. 判断依据用 INTERNET_UP，不用 LINK_UP。优先网卡 INTERNET_UP 时用它，否则切到另一块 INTERNET_UP 的网卡。
+  3. 优先网卡恢复上网后切回来，加防抖（例如连续多次检测到可用才切），避免来回跳。
+  4. 默认网卡变化时通知 MQTT 等长连接重新建立连接（用 netdev_set_default_change_callback）。
+  5. 4G 掉线后能重新拨号或重启模块。
+- 实现时参考 rtu_s/base/eth.c 的 netdev_auto_change()，不照搬，它有 3 个问题（已对照源码确认）：
+  1. 第 16 行每次进函数都执行 system_cfg.netdev_default = AUTO_CELLULAR_FIRST，把配置强制改成 4G 优先，上位机配置的以太网优先永远不生效。
+  2. 第 22、57 行判断"以太网不是默认网卡"时写成了 !memcmp(...)（相同才设置），应为 memcmp(...) != 0。4G 那两处是对的。另外用 memcmp 比较整个 netdev 结构体判断是否为同一网卡，应直接比较指针 netdev == netdev_default。
+  3. netdev_get_by_name() 的返回值没有判空，网卡未注册时会 HardFault。
+
 ## 硬件看门狗（SP706R，WDI=PB1，超时 1.6s）
 
 - 代码在 board/ports/board_wdt/。USE_HARD_WATCHDOG 默认不定义，PB1 不被配置。定义后开机会创建 300ms 的硬定时器（INIT_PREV_EXPORT 阶段）翻转 PB1。msh 命令 board_wdt <0|1> 可以手动启停喂狗。

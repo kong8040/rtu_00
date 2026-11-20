@@ -7,6 +7,10 @@
 | CMSIS_CORE | packages/CMSIS-Core-latest | 39d8e01f0be84b83a8f11d33756e82ce1ef07a84 | 2024-05-05 | https://github.com/RT-Thread-packages/CMSIS-Core.git |
 | STM32F4_HAL_DRIVER | packages/stm32f4_hal_driver-latest | 9145878a887ec8a8eae69c32eded28fd87e6dd94 | 2026-11-16 | https://github.com/RT-Thread-packages/stm32f4_hal_driver.git |
 | STM32F4_CMSIS_DRIVER | packages/stm32f4_cmsis_driver-latest | b5e50c7163d0e51c2001441e418aa3362c118266 | 2026-11-16 | https://github.com/RT-Thread-packages/stm32f4_cmsis_driver.git |
+| AT_DEVICE | packages/at_device-latest | 846865fa94a705189b0d48500b5dd4af54ca16a5 | 2026-09-23 | https://github.com/RT-Thread-packages/at_device.git |
+
+- AT_DEVICE 必须用 latest（或更新的版本）。v2.1.0 按旧版 RT-Thread 写，和 5.3.0 有 3 处接口不匹配（at_client_init 参数个数、netdev ping 回调的 isbind 参数、AT 客户端锁的类型），编译报 3 个错误。latest 已按 RT_VER_NUM 做了条件编译。
+- EC801E 和 EG800Z 都用 EC200X 驱动，没有单独的 EC800 类。
 
 三个包在 pkgs.json 里的版本都是 `latest`，menuconfig 里没有可固定的版本。
 
