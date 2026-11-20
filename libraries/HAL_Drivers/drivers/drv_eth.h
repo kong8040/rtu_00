@@ -98,8 +98,8 @@
 #define PHY_Status_FULL_DUPLEX(sr)  ((sr) & PHY_FULL_DUPLEX_MASK)
 
 #elif defined(PHY_USING_IP101)
-/*  The PHY status register (register 30). Bit values come from the old rtu_s port,
- *  to be checked against the IP101 datasheet. */
+/*  The PHY status register (register 30). Bits verified on board through MDIO:
+ *  bit0 = 10M, bit1 = 100M, bit2 = full duplex. */
 #define PHY_Status_REG              0x1EU
 #define PHY_10M_MASK                0x01
 #define PHY_100M_MASK               0x02

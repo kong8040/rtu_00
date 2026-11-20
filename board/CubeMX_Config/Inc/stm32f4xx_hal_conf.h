@@ -252,12 +252,14 @@
 #define PHY_JABBER_DETECTION            ((uint16_t)0x0002U)  /*!< Jabber condition detected            */
 
 /* Section 4: Extended PHY Registers */
-/* IP101 PHY status register. Values come from the old rtu_s port (doc.txt item 8),
- * still to be checked against the IP101 datasheet. */
+/* IP101 PHY status register (register 30). Bits verified on board through MDIO:
+ * bit0 = 10M, bit1 = 100M, bit2 = full duplex (100M full: 0x0106, 10M full: 0x0105, 10M half: 0x0101).
+ * The HAL tests (reg & PHY_SPEED_STATUS) as "10M", so the 10M bit is used here.
+ * These macros are only used by the HAL auto-negotiation path, which drv_eth.c does not use. */
 #define PHY_SR                          ((uint16_t)30U)    /*!< PHY status register Offset                      */
 
-#define PHY_SPEED_STATUS                ((uint16_t)0x0002)  /*!< PHY Speed mask                                  */
-#define PHY_DUPLEX_STATUS               ((uint16_t)0x0004)  /*!< PHY Duplex mask                                 */
+#define PHY_SPEED_STATUS                ((uint16_t)0x0001)  /*!< PHY Speed mask (10M bit)                        */
+#define PHY_DUPLEX_STATUS               ((uint16_t)0x0004)  /*!< PHY Duplex mask (full duplex bit)               */
 
 /* ################## SPI peripheral configuration ########################## */
 
