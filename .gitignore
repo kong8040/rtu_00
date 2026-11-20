@@ -15,6 +15,9 @@ Debug
 documentation/html
 packages/
 rt-thread/
+project.uvprojx
+project.uvoptx
+EventRecorderStub.scvd
 *~
 *.o
 *.obj
