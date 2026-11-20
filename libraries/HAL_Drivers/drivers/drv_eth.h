@@ -96,6 +96,17 @@
 #define PHY_Status_SPEED_10M(sr)    (!PHY_Status_SPEED_100M(sr))
 #define PHY_Status_SPEED_100M(sr)   ((sr) & PHY_100M_MASK)
 #define PHY_Status_FULL_DUPLEX(sr)  ((sr) & PHY_FULL_DUPLEX_MASK)
+
+#elif defined(PHY_USING_IP101)
+/*  The PHY status register (register 30). Bit values come from the old rtu_s port,
+ *  to be checked against the IP101 datasheet. */
+#define PHY_Status_REG              0x1EU
+#define PHY_10M_MASK                0x01
+#define PHY_100M_MASK               0x02
+#define PHY_FULL_DUPLEX_MASK        0x04
+#define PHY_Status_SPEED_10M(sr)    ((sr) & PHY_10M_MASK)
+#define PHY_Status_SPEED_100M(sr)   ((sr) & PHY_100M_MASK)
+#define PHY_Status_FULL_DUPLEX(sr)  ((sr) & PHY_FULL_DUPLEX_MASK)
 #endif /* defined(PHY_USING_LAN8720A) || defined(PHY_USING_LAN8742A) */
 
 #endif /* __DRV_ETH_H__ */

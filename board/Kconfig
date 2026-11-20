@@ -48,6 +48,20 @@ menu "Onboard Peripheral Drivers"
         select FAL_USING_SFUD_PORT
         select BSP_USING_ON_CHIP_FLASH
 
+    config BSP_USING_ETH
+        bool "Enable Ethernet (IP101, RMII)"
+        select PHY_USING_IP101
+        select BSP_ETH_LEGACY_MODULE_ENABLED
+        default n
+
+    config PHY_USING_IP101
+        bool
+        default n
+
+    config BSP_ETH_LEGACY_MODULE_ENABLED
+        bool
+        default n
+
 endmenu
 
 menu "On-chip Peripheral Drivers"

@@ -8,9 +8,12 @@
  * 2018-11-23     flybreak     first version
  */
 
-#include <board.h>
+#include <rtthread.h>
+#include <drv_gpio.h>
 
-#define RESET_IO GET_PIN(D, 3)
+/* ETH_RSTN (PC13) of the IP101, active low.
+ * The 3.3V main switch VCC_3V3_EN (PA3) is already turned on in board.c. */
+#define RESET_IO GET_PIN(C, 13)
 
 void phy_reset(void)
 {
