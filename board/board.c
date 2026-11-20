@@ -10,6 +10,19 @@
 
 #include "board.h"
 #include <drv_common.h>
+#include <rtthread.h>
+#include <drv_gpio.h>
+
+/* VCC_3V3_EN (PA3), active high: main 3.3V switch of the on-board peripherals */
+#define VCC_3V3_EN_PIN    GET_PIN(A, 3)
+
+static int board_power_enable(void)
+{
+    rt_pin_mode(VCC_3V3_EN_PIN, PIN_MODE_OUTPUT);
+    rt_pin_write(VCC_3V3_EN_PIN, PIN_HIGH);
+    return 0;
+}
+INIT_BOARD_EXPORT(board_power_enable);
 
 /**
   * @brief System Clock Configuration
