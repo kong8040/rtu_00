@@ -1,0 +1,12 @@
+from building import *
+
+cwd = GetCurrentDir()
+src = []
+path = [cwd]
+
+if GetDepend(['RT_USING_FAL']) and GetDepend(['BSP_USING_SPI2']):
+    src += Glob('spi_flash_init.c')
+
+group = DefineGroup('Drivers', src, depend = [''], CPPPATH = path)
+
+Return('group')

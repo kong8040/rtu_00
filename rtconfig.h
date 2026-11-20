@@ -141,6 +141,13 @@
 /* DFS: device virtual file system */
 
 /* end of DFS: device virtual file system */
+#define RT_USING_FAL
+#define FAL_USING_DEBUG
+#define FAL_PART_HAS_TABLE_CFG
+#define FAL_USING_SFUD_PORT
+#define FAL_USING_NOR_FLASH_DEV_NAME "norflash0"
+#define FAL_DEV_NAME_MAX 24
+#define FAL_DEV_BLK_MAX 6
 
 /* Device Drivers */
 
@@ -462,7 +469,7 @@
 #define BSP_UART4_TX_BUFSIZE 0
 #define BSP_USING_ON_CHIP_FLASH
 #define BSP_USING_SPI
-#define BSP_USING_SPI1
+#define BSP_USING_SPI2
 /* end of On-chip Peripheral Drivers */
 /* end of Hardware Drivers Config */
 
