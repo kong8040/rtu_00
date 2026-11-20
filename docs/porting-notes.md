@@ -75,6 +75,15 @@
 - 分区：opt 0x000000(4KB)，cfg 0x001000(8KB)，do_state 0x080000(4KB)，download 0x100000(512KB)，backup 0x180000(512KB)。
 - msh 命令 ext_flash_info 可以查看芯片信息和分区表。
 
+## 硬件看门狗（SP706R，WDI=PB1，超时 1.6s）
+
+- 代码在 board/ports/board_wdt/。USE_HARD_WATCHDOG 默认不定义，PB1 不被配置。定义后开机会创建 300ms 的硬定时器（INIT_PREV_EXPORT 阶段）翻转 PB1。msh 命令 board_wdt <0|1> 可以手动启停喂狗。
+- 调试期的做法：物理断开 SP706R 的 WDI 连接，固件里保持 USE_HARD_WATCHDOG 不定义。不断开的话，PB1 为输入且被外部电路拉低，约 1.6s 后 SP706R 会拉低 NRST，板子反复重启（已用 J-Link 验证：RCC_CSR 只出现 PINRSTF，用 J-Link 翻转 PB1 后复位消失，CFSR/HFSR 为 0）。
+- 已验证：board_wdt 1 返回 0，PB1 的 ODR 在翻转。物理看门狗接通后，喂狗状态下板子不再重启。
+- 待验证：喂狗状态下执行 board_wdt 0，约 1.6s 后板子应当复位。
+- 上线前：统一定义 USE_HARD_WATCHDOG，并恢复物理连接。
+- 迁移应用时：旧工程 idle_bll 线程（优先级 31）每 1 秒喂一次，对 1.6s 超时只有 0.6s 余量，要改成更短的周期并复核线程优先级。旧工程 DEFINED_SOFT_WDG_NUM 为 0，软件看门狗没有启用。
+
 ## 待核实
 
 - MCU 侧 32.768kHz 晶振是否焊接，决定片内 RTC 选 LSE 还是 LSI。
