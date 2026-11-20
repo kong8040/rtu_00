@@ -10,6 +10,15 @@
 
 三个包在 pkgs.json 里的版本都是 `latest`，menuconfig 里没有可固定的版本。
 
+## 直接入库的第三方源码（不经过 pkgs）
+
+| 库 | 目录 | 版本 | commit | 提交日期 | 仓库 | 许可证 |
+|---|---|---|---|---|---|---|
+| coreMQTT | libraries/coreMQTT | v2.3.1（MQTT 3.1.1） | 2beef04725328923e05e576b884212d53ec97af7 | 2024-07-12 | https://github.com/FreeRTOS/coreMQTT.git | MIT |
+
+- 只复制了上游的 `source/` 和 `LICENSE`，文件内容与上游一致，没有改动。项目自己的配置 `core_mqtt_config.h`、SAL 传输层和测试命令放在 `board/ports/mqtt/`。
+- 升级时：浅克隆新标签到工程外的临时目录，替换 `libraries/coreMQTT/source/` 和 `LICENSE`，更新本表，重新编译验证。
+
 ## 注意事项
 
 - HAL 包里自带旧版以太网驱动 `Src/Legacy/stm32f4xx_hal_eth.c` 和 `Inc/Legacy/stm32f4xx_hal_eth_legacy.h`。HAL 包的 SConscript 在 `BSP_USING_ETH` 且 `BSP_ETH_LEGACY_MODULE_ENABLED` 时编译 Legacy 版本。5.3.0 自带的 `drv_eth.c` 用的是旧接口，所以走 Legacy。这条路目前还没有编译验证。
