@@ -159,6 +159,7 @@
 #define RT_SERIAL_USING_DMA
 #define RT_USING_ADC
 #define RT_USING_ADC_V1
+#define RT_USING_RTC
 #define RT_USING_SPI
 #define RT_USING_SPI_ISR
 #define RT_USING_SFUD
@@ -474,6 +475,8 @@
 #define BSP_USING_SPI2
 #define BSP_USING_ADC
 #define BSP_USING_ADC1
+#define BSP_USING_ONCHIP_RTC
+#define BSP_RTC_USING_LSE
 /* end of On-chip Peripheral Drivers */
 /* end of Hardware Drivers Config */
 
