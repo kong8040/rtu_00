@@ -1,0 +1,12 @@
+from building import *
+
+cwd = GetCurrentDir()
+src = []
+path = [cwd]
+
+if GetDepend(['RT_USING_SAL']):
+    src += Glob('net_probe.c')
+
+group = DefineGroup('Drivers', src, depend = [''], CPPPATH = path)
+
+Return('group')
