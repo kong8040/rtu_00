@@ -119,6 +119,15 @@
 - 上线前：恢复 WDI 的物理连接。
 - 迁移应用时：旧工程 idle_bll 线程（优先级 31）每 1 秒喂一次，对 1.6s 超时只有 0.6s 余量，要改成更短的周期并复核线程优先级。旧工程 DEFINED_SOFT_WDG_NUM 为 0，软件看门狗没有启用。
 
+## 网络出口验证与待办（已记录，暂不做）
+
+- net_probe 命令（board/ports/net_probe/）：net_probe <网卡名> [主机] [端口]，临时把指定网卡设为默认网卡，解析域名并创建 TCP socket，立刻恢复默认网卡，再打印 socket 所在网卡并尝试 connect。
+- 已验证 ec800：域名经 4G 的 DNS 解析，默认网卡恢复为 e0 后 socket 仍留在 ec800 上，connect 成功。
+- 已验证 e0：设静态 IP 后连接电脑上监听的端口成功。
+- 结论：默认网卡固定为 e0，只在创建连接的瞬间临时切换，socket 会记住所属网卡，之后的 connect、收发不再看默认网卡。DNS 解析和 socket 创建都跟默认网卡走，所以切换期间要用互斥锁保护。
+- 待办 1：AT+QICLOSE 超时警告。现象是 [W/at.clnt] execute command (AT+QICLOSE=0) timeout (300 ticks)。原因是 packages/at_device-latest/class/ec200x/at_socket_ec200x.c 的 ec200x_socket_close() 给该指令只设了 300ms 的响应超时。板子侧 at_closesocket 失败时仍会释放本地 socket 槽位，模块侧是否残留连接、5 个 socket 是否会被占满还没有实测。以后需要时先连续执行 6 次以上 net_probe ec800 观察，确认占满再把超时改为 3 秒左右。改动在 packages/ 里，要做成补丁并登记。
+- 待办 2：外网出口。配置里加一个通用的外网出口选项，默认 4G，可改为网口，只管 MQTT 和以后扩展的上行协议，其他功能固定走 e0。做法是连接时在互斥锁保护下临时把默认网卡设为所选出口，解析域名并创建 socket 后立刻恢复为 e0。需要关闭 NETDEV_USING_AUTO_DEFAULT，让默认网卡一直是 e0。不做自动切换，出口不可用时由 MQTT 重连逻辑重试。物联网专用卡和通用卡都要支持，专用卡的 APN 在迁移 apn_cfg 时接上，具体 AT 指令还没核对。
+
 ## 待核实
 
 - MCU 侧 32.768kHz 晶振是否焊接，决定片内 RTC 选 LSE 还是 LSI。
