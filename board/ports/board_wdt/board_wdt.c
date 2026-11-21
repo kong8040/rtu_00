@@ -1,10 +1,9 @@
 /*
  * SP706R hardware watchdog feeding (WDI = PB1).
  *
- * A hard timer toggles PB1 every 300ms, so the dog is fed even while threads
- * are busy during start-up. It only runs at boot when USE_HARD_WATCHDOG is
- * defined in board_wdt.h. The application stops it with board_wdt_stop() once
- * it feeds the dog itself.
+ * A hard timer toggles PB1 every 300ms from boot, so the dog is fed even while
+ * threads are busy during start-up. The application stops it with board_wdt_stop()
+ * once it feeds the dog itself. While debugging, disconnect WDI physically.
  */
 
 #include <rtthread.h>
@@ -53,11 +52,7 @@ void board_wdt_stop(void)
 
 static int board_wdt_init(void)
 {
-#ifdef USE_HARD_WATCHDOG
     return board_wdt_start();
-#else
-    return 0;
-#endif
 }
 INIT_PREV_EXPORT(board_wdt_init);
 

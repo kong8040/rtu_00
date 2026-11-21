@@ -2,9 +2,8 @@
 #define _BOARD_WDT_H_
 
 /* SP706R hardware watchdog, WDI = PB1, timeout 1.6s.
- * Define USE_HARD_WATCHDOG to enable feeding at boot.
- * Keep it undefined while debugging: halting the CPU would trigger a reset. */
-/* #define USE_HARD_WATCHDOG */
+ * Feeding starts automatically at boot. While debugging, disconnect WDI physically:
+ * halting the CPU stops the feeding and would reset the board. */
 
 /* toggle WDI once */
 void board_wdt_feed(void);
