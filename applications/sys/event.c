@@ -1,0 +1,42 @@
+
+#include <stdio.h>
+
+#include <rtthread.h>
+
+#include "event.h"
+
+#define MAX_EVENT_NUM   8
+static rt_event_t event[MAX_EVENT_NUM];
+
+void send_event(int arg)
+{
+    if(arg >= MAX_EVENT_NUM) return;
+    rt_event_send(event[arg], 1 << arg);
+}
+int recv_event(int arg, int timeout)
+{
+    if(arg >= MAX_EVENT_NUM) return -1;
+    rt_uint32_t e;
+    rt_err_t ret = rt_event_recv(event[arg], 1 << arg,
+        RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR, timeout, &e);
+    if(ret == RT_EOK)
+        return 0;
+    else 
+        return -2;
+}
+int init_event(int arg)
+{
+    if(arg >= MAX_EVENT_NUM) return -1;
+    char str[20];
+    sprintf(str, "event%d",arg);
+    event[arg] = rt_event_create(str, RT_IPC_FLAG_PRIO);
+    if(event[arg] == RT_NULL)
+    {
+        return -2;
+    }
+    return 0;
+}
+void delete_event(int arg)
+{
+    rt_event_delete(event[arg]);
+}
