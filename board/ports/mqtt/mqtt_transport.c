@@ -18,7 +18,7 @@
 
 int mqtt_transport_connect(NetworkContext_t *ctx, const char *host, uint16_t port, uint32_t recv_timeout_ms)
 {
-    struct addrinfo hints;
+    struct addrinfo addr;
     struct addrinfo *res = RT_NULL;
     struct timeval tv;
     char port_str[8];
@@ -26,13 +26,13 @@ int mqtt_transport_connect(NetworkContext_t *ctx, const char *host, uint16_t por
 
     ctx->sock = -1;
 
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_protocol = IPPROTO_TCP;
+    memset(&addr, 0, sizeof(addr));
+    addr.ai_family = AF_INET;
+    addr.ai_socktype = SOCK_STREAM;
+    addr.ai_protocol = IPPROTO_TCP;
     rt_snprintf(port_str, sizeof(port_str), "%u", (unsigned int)port);
 
-    if (getaddrinfo(host, port_str, &hints, &res) != 0 || res == RT_NULL)
+    if (getaddrinfo(host, port_str, &addr, &res) != 0 || res == RT_NULL)
     {
         rt_kprintf("mqtt: resolve %s failed\n", host);
         return -1;
