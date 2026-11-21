@@ -38,11 +38,13 @@ extern struct fal_flash_dev nor_flash0;
 /* partition table */
 #define FAL_PART_TABLE                                                                    \
 {                                                                                         \
-    {FAL_PART_MAGIC_WORD,       "opt", NOR_FLASH_DEV_NAME,  0x000000,    4 * 1024, 0},   \
-    {FAL_PART_MAGIC_WORD,       "cfg", NOR_FLASH_DEV_NAME,  0x001000,    8 * 1024, 0},   \
-    {FAL_PART_MAGIC_WORD,  "do_state", NOR_FLASH_DEV_NAME,  0x080000,    4 * 1024, 0},   \
+    {FAL_PART_MAGIC_WORD,       "opt", NOR_FLASH_DEV_NAME,  0x000000,    8 * 1024, 0},   \
+    {FAL_PART_MAGIC_WORD,       "cfg", NOR_FLASH_DEV_NAME,  0x002000,   16 * 1024, 0},   \
+    {FAL_PART_MAGIC_WORD,     "state", NOR_FLASH_DEV_NAME,  0x010000,   64 * 1024, 0},   \
+    {FAL_PART_MAGIC_WORD,       "log", NOR_FLASH_DEV_NAME,  0x020000,  128 * 1024, 0},   \
     {FAL_PART_MAGIC_WORD,  "download", NOR_FLASH_DEV_NAME,  0x100000,  512 * 1024, 0},   \
     {FAL_PART_MAGIC_WORD,    "backup", NOR_FLASH_DEV_NAME,  0x180000,  512 * 1024, 0},   \
+    {FAL_PART_MAGIC_WORD,     "other", NOR_FLASH_DEV_NAME,  0x200000, 1024 * 1024, 0},   \
 }
 #endif /* FAL_PART_HAS_TABLE_CFG */
 
