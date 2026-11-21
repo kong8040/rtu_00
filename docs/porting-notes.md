@@ -39,7 +39,7 @@
 | 片内 Flash | boot 64KB（S0-S3），app 从 0x08010000 开始。调试期保留切回 0x08000000 的开关 |
 | 时间 | 开片内 RTC 供 time() 使用，业务时间用外部 DS1302 |
 | 电源脚 | PA0（4G 电源）和 PA3（VCC_3V3_EN）都是高有效 |
-| 看门狗 | PB1 接 SP706R，超时 1.6s。USE_HARD_WATCHDOG 宏控制，调试期关闭，最后打开 |
+| 看门狗 | PB1 接 SP706R，超时 1.6s。已删除 USE_HARD_WATCHDOG 宏，开机即由硬定时器喂狗，调试期物理断开 WDI，上线前恢复 |
 | 配置和升级通道 | UDP 和串口都支持 |
 | 以太网 | HAL Legacy ETH 加 5.3.0 自带 drv_eth.c，IP101，PHY 复位 PC13 |
 
@@ -72,7 +72,7 @@
 
 - 路径是 board/ports/ext_flash/。不开 BSP_USING_SPI_FLASH 和 BSP_USING_FAL，因为它们会连带选上 SPI1，并编译模板里写死 SPI1、PA4、W25Q128 的文件。
 - SPI2：SCK=PB10，MISO=PB14，MOSI=PB15，CS=PE15，不开 DMA。SFUD 设备名 norflash0，通过 JEDEC ID 或 SFDP 识别芯片，W25Q32 和 W25Q64 共用同一套代码。
-- 分区：opt 0x000000(4KB)，cfg 0x001000(8KB)，do_state 0x080000(4KB)，download 0x100000(512KB)，backup 0x180000(512KB)。
+- 分区：opt 0x000000(8KB)，cfg 0x002000(16KB)，state 0x010000(64KB)，log 0x020000(128KB)，download 0x100000(512KB)，backup 0x180000(512KB)，other 0x200000(1MB)。opt 和 cfg 按 A/B 双份预留空间，state 和 log 用追加带序号和 CRC 的记录，写满再整扇区擦除。
 - msh 命令 ext_flash_info 可以查看芯片信息和分区表。
 
 ## 以太网（IP101，RMII，Legacy HAL）
@@ -112,11 +112,11 @@
 
 ## 硬件看门狗（SP706R，WDI=PB1，超时 1.6s）
 
-- 代码在 board/ports/board_wdt/。USE_HARD_WATCHDOG 默认不定义，PB1 不被配置。定义后开机会创建 300ms 的硬定时器（INIT_PREV_EXPORT 阶段）翻转 PB1。msh 命令 board_wdt <0|1> 可以手动启停喂狗。
-- 调试期的做法：物理断开 SP706R 的 WDI 连接，固件里保持 USE_HARD_WATCHDOG 不定义。不断开的话，PB1 为输入且被外部电路拉低，约 1.6s 后 SP706R 会拉低 NRST，板子反复重启（已用 J-Link 验证：RCC_CSR 只出现 PINRSTF，用 J-Link 翻转 PB1 后复位消失，CFSR/HFSR 为 0）。
+- 代码在 board/ports/board_wdt/。已删除 USE_HARD_WATCHDOG 宏，开机（INIT_PREV_EXPORT 阶段）无条件创建 300ms 的硬定时器翻转 PB1。msh 命令 board_wdt <0|1> 可以手动启停喂狗。
+- 调试期的做法：物理断开 SP706R 的 WDI 连接，固件开机即喂狗，暂停 CPU 或打断点时喂狗会停止并触发复位。不断开且没人喂狗时，PB1 为输入且被外部电路拉低，约 1.6s 后 SP706R 会拉低 NRST，板子反复重启（已用 J-Link 验证：RCC_CSR 只出现 PINRSTF，用 J-Link 翻转 PB1 后复位消失，CFSR/HFSR 为 0）。
 - 已验证：board_wdt 1 返回 0，PB1 的 ODR 在翻转。物理看门狗接通后，喂狗状态下板子不再重启。
 - 待验证：喂狗状态下执行 board_wdt 0，约 1.6s 后板子应当复位。
-- 上线前：统一定义 USE_HARD_WATCHDOG，并恢复物理连接。
+- 上线前：恢复 WDI 的物理连接。
 - 迁移应用时：旧工程 idle_bll 线程（优先级 31）每 1 秒喂一次，对 1.6s 超时只有 0.6s 余量，要改成更短的周期并复核线程优先级。旧工程 DEFINED_SOFT_WDG_NUM 为 0，软件看门狗没有启用。
 
 ## 待核实
