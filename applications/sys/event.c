@@ -10,12 +10,12 @@ static rt_event_t event[MAX_EVENT_NUM];
 
 void send_event(int arg)
 {
-    if(arg >= MAX_EVENT_NUM) return;
+    if(arg < 0 || arg >= MAX_EVENT_NUM || event[arg] == RT_NULL) return;
     rt_event_send(event[arg], 1 << arg);
 }
 int recv_event(int arg, int timeout)
 {
-    if(arg >= MAX_EVENT_NUM) return -1;
+    if(arg < 0 || arg >= MAX_EVENT_NUM || event[arg] == RT_NULL) return -1;
     rt_uint32_t e;
     rt_err_t ret = rt_event_recv(event[arg], 1 << arg,
         RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR, timeout, &e);
@@ -26,9 +26,9 @@ int recv_event(int arg, int timeout)
 }
 int init_event(int arg)
 {
-    if(arg >= MAX_EVENT_NUM) return -1;
+    if(arg < 0 || arg >= MAX_EVENT_NUM) return -1;
     char str[20];
-    sprintf(str, "event%d",arg);
+    snprintf(str, sizeof(str), "event%d", arg);
     event[arg] = rt_event_create(str, RT_IPC_FLAG_PRIO);
     if(event[arg] == RT_NULL)
     {
@@ -38,5 +38,7 @@ int init_event(int arg)
 }
 void delete_event(int arg)
 {
+    if(arg < 0 || arg >= MAX_EVENT_NUM || event[arg] == RT_NULL) return;
     rt_event_delete(event[arg]);
+    event[arg] = RT_NULL;
 }

@@ -1,10 +1,6 @@
 from building import *
-import os
 
-cwd = GetCurrentDir()
-group = []
 src = Glob('*.c')
-CPPPATH = [cwd]
 
-group = group + DefineGroup('sys', src, depend = [''], CPPPATH = CPPPATH)
+group = DefineGroup('sys', src, depend = [''])
 Return('group')

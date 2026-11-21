@@ -11,7 +11,7 @@ static rt_mq_t mq[MAX_MSG_QUEUE_NUM];
 
 int recv_msg(int arg, uint8_t *data, uint16_t len)
 {
-    if(arg >= MAX_MSG_QUEUE_NUM ||
+    if(arg < 0 || arg >= MAX_MSG_QUEUE_NUM || mq[arg] == RT_NULL ||
         data == NULL || len > MSG_SIZE)
     {
         return -1;
@@ -23,7 +23,7 @@ int recv_msg(int arg, uint8_t *data, uint16_t len)
 }
 void send_msg(int arg, uint8_t *data, uint16_t len)
 {
-    if(arg >= MAX_MSG_QUEUE_NUM ||
+    if(arg < 0 || arg >= MAX_MSG_QUEUE_NUM || mq[arg] == RT_NULL ||
         data == NULL || len > MSG_SIZE)
     {
         return;
@@ -33,15 +33,17 @@ void send_msg(int arg, uint8_t *data, uint16_t len)
 }
 int init_msg_queue(int arg)
 {
-    if(arg >= MAX_MSG_QUEUE_NUM) return -1;
+    if(arg < 0 || arg >= MAX_MSG_QUEUE_NUM) return -1;
     char str[20];
-    sprintf(str, "mq%d",arg);
+    snprintf(str, sizeof(str), "mq%d", arg);
     mq[arg] = rt_mq_create(str, MSG_SIZE, 4, RT_IPC_FLAG_FIFO);
+    if(mq[arg] == RT_NULL) return -2;
     return 0;
 }
 void destory_msg_queue(int arg)
 {
-    if(arg >= MAX_MSG_QUEUE_NUM) return;
+    if(arg < 0 || arg >= MAX_MSG_QUEUE_NUM || mq[arg] == RT_NULL) return;
 
     rt_mq_delete(mq[arg]);
+    mq[arg] = RT_NULL;
 }
