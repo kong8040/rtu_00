@@ -164,6 +164,46 @@ int cfg_test(int argc, char **argv)
 }
 MSH_CMD_EXPORT(cfg_test, config self-test: cfg_test [commit]);
 
+/* main 里还没有调用 config_init，这里提供手动入口，并可模拟 cfg 分区故障 */
+int cfg_init(int argc, char **argv)
+{
+    const struct fal_partition *part = fal_partition_find("cfg");
+    int ret;
+
+    if(argc > 1 && part != NULL)
+    {
+        if(strcmp(argv[1], "wipe") == 0)
+        {
+            fal_partition_erase(part, 0, 4096);
+            rt_kprintf("cfg header erased\n");
+        }
+        else if(strcmp(argv[1], "corrupt") == 0)
+        {
+            /* 把负载第 0 字节（device_name[0]）清零，模拟 Flash 位错误 */
+            uint8_t b = 0;
+            fal_partition_read(part, sizeof(cfg_header_t), &b, 1);
+            if(b == 0)
+            {
+                rt_kprintf("payload byte 0 is already 0, nothing corrupted\n");
+            }
+            b = 0;
+            fal_partition_write(part, sizeof(cfg_header_t), &b, 1);
+            rt_kprintf("cfg payload corrupted\n");
+        }
+    }
+
+    ret = config_init();
+    rt_kprintf("config_init = %d (0: loaded from flash, 1: defaults used, <0: save failed)\n", ret);
+    rt_kprintf("option: di=%d do=%d ai=%d serial=%d\n",
+               option.di_num, option.do_num, option.ai_num, option.serial_num);
+    rt_kprintf("config: name=%s ip=%s baud=%u edge=%d shake=%d mqtt_cycle=%d\n",
+               machine_cfg.device_name, network_cfg.ip_addr,
+               (unsigned)serial_port_cfg[0].baud_rate, di_cfg.edge_trigger,
+               di_cfg.anti_shake_time, mqtt_cfg.upload_cycle);
+    return ret;
+}
+MSH_CMD_EXPORT(cfg_init, run config_init: cfg_init [wipe|corrupt]);
+
 int cfg_opt(int argc, char **argv)
 {
     option_t o = option;
