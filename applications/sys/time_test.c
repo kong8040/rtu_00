@@ -6,6 +6,7 @@
 #include <rtthread.h>
 
 #include "base/ext_rtc.h"
+#include "base/ds1302.h"
 #include "sys_time.h"
 
 /*
@@ -66,6 +67,13 @@ int time_test(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "init") == 0)
     {
         rt_kprintf("sys_time_init = %d (0 synced, 1 ext rtc invalid)\n", sys_time_init());
+    }
+    else if(argc >= 2 && strcmp(argv[1], "raw") == 0)
+    {
+        uint8_t b[8];
+        ds1302_read_raw(b);
+        rt_kprintf("raw: %02X %02X %02X %02X %02X %02X %02X %02X\n", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+        return 0;
     }
     else if(argc >= 2 && strcmp(argv[1], "stress") == 0)
     {

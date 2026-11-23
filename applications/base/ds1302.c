@@ -140,6 +140,12 @@ static int calc_yday(int year, int mon, int day)
     return yday;
 }
 
+void ds1302_read_raw(uint8_t *buf)
+{
+    if(buf != NULL)
+        burst_read(buf);
+}
+
 int ds1302_init(void)
 {
     rt_pin_mode(DS1302_CE, PIN_MODE_OUTPUT);
