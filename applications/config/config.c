@@ -30,6 +30,7 @@ system_cfg_t system_cfg;
 
 /* 暂存区：开机时等于运行配置，上位机的读写都在这里 */
 static config_blob_t staging;
+static int staging_ready;       /* 暂存区是否已经由 config_init 填充 */
 static uint32_t cfg_seq;
 static uint32_t opt_seq;
 
@@ -360,6 +361,7 @@ int config_init(void)
         }
     }
     config_apply(&staging);
+    staging_ready = 1;
 
     if(err < 0)
     {
@@ -372,10 +374,16 @@ int config_restore_default(void)
 {
     config_default(&staging);
     config_validate(&staging);
+    staging_ready = 1;
     return config_save_staging();
 }
 
 /* ---------------------------------------------------------------- 暂存区读写 */
+
+int config_is_ready(void)
+{
+    return staging_ready;
+}
 
 uint32_t config_blob_size(void)
 {
@@ -384,6 +392,10 @@ uint32_t config_blob_size(void)
 
 int config_blob_read(uint32_t offset, uint8_t *buf, uint32_t len)
 {
+    if(!staging_ready)
+    {
+        return CFG_ERR_NOT_READY;
+    }
     if(buf == NULL || offset > sizeof(config_blob_t) ||
        len > sizeof(config_blob_t) - offset)
     {
@@ -395,6 +407,10 @@ int config_blob_read(uint32_t offset, uint8_t *buf, uint32_t len)
 
 int config_blob_write(uint32_t offset, const uint8_t *buf, uint32_t len)
 {
+    if(!staging_ready)
+    {
+        return CFG_ERR_NOT_READY;
+    }
     if(buf == NULL || offset > sizeof(config_blob_t) ||
        len > sizeof(config_blob_t) - offset)
     {
@@ -406,8 +422,14 @@ int config_blob_write(uint32_t offset, const uint8_t *buf, uint32_t len)
 
 int config_blob_commit(void)
 {
-    int ret = config_validate(&staging);
+    int ret;
 
+    if(!staging_ready)
+    {
+        LOG(ERR, "commit rejected, config_init has not run\n");
+        return CFG_ERR_NOT_READY;
+    }
+    ret = config_validate(&staging);
     if(ret != 0)
     {
         LOG(ERR, "commit rejected, validate failed (%d)\n", ret);
@@ -418,5 +440,9 @@ int config_blob_commit(void)
 
 void config_blob_reload(void)
 {
+    if(!staging_ready)
+    {
+        return;
+    }
     config_collect(&staging);
 }

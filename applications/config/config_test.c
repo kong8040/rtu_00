@@ -146,6 +146,13 @@ int cfg_test(int argc, char **argv)
 {
     int pass = 1;
 
+    /* 暂存区测试和 commit 依赖 config_init，没执行过就先执行，行为与正常开机一致 */
+    if(!config_is_ready())
+    {
+        rt_kprintf("config_init has not run, running it now\n");
+        config_init();
+    }
+
     rt_kprintf("store:\n");
     pass &= store_test();
     rt_kprintf("validate:\n");

@@ -322,6 +322,9 @@ int option_save(void);
  * 暂存区在开机时等于运行配置，WRITE 只改暂存区，COMMIT 校验后写进 Flash，
  * 重启后才生效。
  */
+#define CFG_ERR_NOT_READY   (-20)   /* config_init 尚未执行，暂存区无效 */
+
+int config_is_ready(void);          /* config_init 是否已经执行过 */
 uint32_t config_blob_size(void);
 int config_blob_read(uint32_t offset, uint8_t *buf, uint32_t len);
 int config_blob_write(uint32_t offset, const uint8_t *buf, uint32_t len);
