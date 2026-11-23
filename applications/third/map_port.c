@@ -5,27 +5,30 @@
 
 #define MAX_MAP_NUM 512
 
+/* hashmap_put keeps the key pointer, it does not copy the string.
+ * The key must stay valid for as long as it is in the map. */
 int put_data_to_map(map_t *map, char *key, void *data)
 {
-    if(map == NULL || key == NULL || data == NULL)
+    any_t old;
+
+    if(map == NULL || *map == NULL || key == NULL || data == NULL)
     {
         return -1;
     }
-    int ret = hashmap_get(*map, key, data);
-    if(ret == MAP_OK)
+    if(hashmap_get(*map, key, &old) == MAP_OK)
     {
         return -2;
     }
 
-    int len = hashmap_length(*map);
-    if(len > MAX_MAP_NUM) return -3;
-    hashmap_put(*map, key, data);
+    if(hashmap_length(*map) >= MAX_MAP_NUM) return -3;
+    if(hashmap_put(*map, key, data) != MAP_OK) return -4;
     return 0;
 }
 
+/* data is an any_t *, the stored pointer is written to it */
 int get_data_from_map(map_t *map, char *key, void *data)
 {
-    if(map == NULL || key == NULL || data == NULL)
+    if(map == NULL || *map == NULL || key == NULL || data == NULL)
     {
         return -1;
     }
@@ -37,5 +40,6 @@ int get_data_from_map(map_t *map, char *key, void *data)
 
 void init_map(map_t *map)
 {
-    map = hashmap_new();
+    if(map == NULL) return;
+    *map = hashmap_new();
 }

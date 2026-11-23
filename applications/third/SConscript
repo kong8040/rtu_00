@@ -1,10 +1,9 @@
 from building import *
-import os
 
 cwd = GetCurrentDir()
-group = []
 src = Glob('*.c')
 CPPPATH = [cwd]
 
-group = group + DefineGroup('third', src, depend = [''], CPPPATH = CPPPATH)
+# cJSON.c(113) uses NaN, armclang warns about it with the current floating-point options
+group = DefineGroup('third', src, depend = [''], CPPPATH = CPPPATH, LOCAL_CCFLAGS = ' -Wno-nan-infinity-disabled')
 Return('group')
