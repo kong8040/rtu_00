@@ -1,0 +1,10 @@
+from building import *
+
+cwd = GetCurrentDir()
+# config_tool.c 依赖 base/ds1302 和 base/spi_flash（时间与升级包写 Flash），
+# 这两部分迁移完成前先不参与编译，文件本身与 rtu_s 保持一致
+src = ['config.c', 'config_mem.c']
+CPPPATH = [cwd]
+
+group = DefineGroup('config', src, depend = [''], CPPPATH = CPPPATH)
+Return('group')
