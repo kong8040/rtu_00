@@ -1,0 +1,9 @@
+from building import *
+
+cwd = GetCurrentDir()
+# 先只导入 ds1302，原样代码；其余 base 模块随后分批迁移
+src = ['ds1302.c']
+CPPPATH = [cwd]
+
+group = DefineGroup('base', src, depend = [''], CPPPATH = CPPPATH)
+Return('group')
