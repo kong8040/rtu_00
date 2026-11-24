@@ -3,6 +3,7 @@
 #include "sys/delay_m.h"
 #include "sys/sys_time.h"
 #include "config/config.h"
+#include "base/io.h"
 #include "board_gpio.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
@@ -32,7 +33,13 @@ int main(void)
         LOG(ERR, "sys_time_init returned %d\n", ret);
     }
 
-    /* 其它模块（io、串口、协议、网络、MQTT 等）随后分批迁移，在这里按顺序加入 */
+    ret = init_io();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_io failed (%d)\n", ret);
+    }
+
+    /* 其它模块（串口、协议、网络、MQTT 等）随后分批迁移，在这里按顺序加入 */
 
     while(1)
     {
