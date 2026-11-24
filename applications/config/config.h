@@ -325,6 +325,12 @@ int option_save(void);
 uint32_t config_blob_size(void);
 int config_blob_read(uint32_t offset, uint8_t *buf, uint32_t len);
 int config_blob_write(uint32_t offset, const uint8_t *buf, uint32_t len);
+/*
+ * 校验暂存区并写入 Flash。返回 0 成功；
+ * CFG_COMMIT_ERR_VALIDATE + (-段号) 表示校验失败，段号 1~10 对应 config_validate 的返回值；
+ * 其它负数是 config_store.h 的存储错误码
+ */
+#define CFG_COMMIT_ERR_VALIDATE     (-200)
 int config_blob_commit(void);
 void config_blob_reload(void);      /* 放弃暂存区的修改，重新取运行配置 */
 

@@ -411,7 +411,8 @@ int config_blob_commit(void)
     if(ret != 0)
     {
         LOG(ERR, "commit rejected, validate failed (%d)\n", ret);
-        return ret;
+        /* 校验错误码和存储错误码的数值范围重叠，加偏移后调用者才能区分 */
+        return CFG_COMMIT_ERR_VALIDATE + ret;
     }
     return config_save_staging();
 }

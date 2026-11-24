@@ -1,381 +1,231 @@
 
-#include <stdio.h>
-#include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
-#include "sys/log.h"
-#include "base/eth.h"
-#include "base/ds1302.h"
-#include "base/spi_flash.h"
+#include "sys/sys_time.h"
 #include "common/crc.h"
 #include "config_tool.h"
-#include "config_mem.h"
 
-//#define DEBUG_CONFIG_TOOL
-
-#define SPI_FLASH_UPGRADE_DATA_START_SECTOR 0
-#define SPI_FLASH_UPGRADE_FILE_INFO_SECTOR	100
-#define ON_FLASH_PROGRAM_ADDR (128 * 1024)
-
-static uint16_t pack_broadcast(uint8_t *buf)
+static uint16_t rd16(const uint8_t *p)
 {
-    uint16_t len = 0;
-    char ip[24];
-
-    get_local_ip(ip);
-    broadcast_reply_t broadcast_reply;
-    strcpy(broadcast_reply.ip, ip);
-    strcpy(broadcast_reply.device_name, machine_cfg.device_name);
-    
-    memcpy(&buf[DATA], &broadcast_reply, sizeof(broadcast_reply_t));
-    len = 6 + sizeof(broadcast_reply_t);
-    uint16_t crc = calculate_crc(buf, len);
-    buf[len] = (uint8_t)crc;
-    buf[len + 1] = (uint8_t)(crc >> 8);
-    buf[len + 2] = '*';
-
-    return len + 3;
-}
-static uint16_t pack_connect(uint8_t *buf)
-{
-    uint16_t len = 0;
-
-    connect_reply_t connect_reply;
-    connect_reply.version_code = version_code;
-    strcpy(connect_reply.device_model, machine_cfg.device_model); 
-    
-    memcpy(&buf[DATA], &connect_reply, sizeof(connect_reply_t));
-    len = 6 + sizeof(connect_reply_t);
-    uint16_t crc = calculate_crc(buf, len);
-    buf[len] = (uint8_t)crc;
-    buf[len + 1] = (uint8_t)(crc >> 8);
-    buf[len + 2] = '*';
-
-    return len + 3;
-}
-static uint16_t read_pack_1(uint8_t *buf)
-{
-    uint16_t len = 0;
-
-    config_pack_1 *config_pack = (config_pack_1*)malloc(sizeof(config_pack_1));
-	strcpy(machine_cfg.device_version, version);
-    memcpy(&config_pack->machine_cfg, &machine_cfg, sizeof(machine_cfg_t));
-    memcpy(&config_pack->serial_port_cfg, &serial_port_cfg, MAX_SERIAL_PORT_NUM * sizeof(serial_port_cfg_t));
-    memcpy(&config_pack->network_cfg, &network_cfg, sizeof(network_cfg_t));
-    memcpy(&config_pack->apn_cfg, &apn_cfg, sizeof(apn_cfg_t));
-    memcpy(&config_pack->di_cfg, &di_cfg, sizeof(di_cfg_t));
-    memcpy(&config_pack->do_cfg, &do_cfg, sizeof(do_cfg_t));
-    memcpy(&config_pack->ai_cfg, &ai_cfg, sizeof(ai_cfg_t));
-
-    memcpy(&buf[DATA], config_pack, sizeof(config_pack_1));
-    len = 6 + sizeof(config_pack_1);
-    uint16_t crc = calculate_crc(buf, len);
-    buf[len] = (uint8_t)crc;
-    buf[len + 1] = (uint8_t)(crc >> 8);
-    buf[len + 2] = '*';
-
-    free(config_pack);
-    return len + 3;
-}
-static uint16_t read_pack_2(uint8_t *buf)
-{
-    uint16_t len = 0;
-
-	config_pack_2 *config_pack = (config_pack_2*)malloc(sizeof(config_pack_2));
-    memcpy(&config_pack->mb_tcp_cfg, &mb_tcp_cfg, sizeof(mb_tcp_cfg_t));
-    memcpy(&config_pack->mb_serial_cfg, &mb_serial_cfg[0], sizeof(mb_serial_cfg_t));
-
-    memcpy(&buf[DATA], config_pack, sizeof(config_pack_2));
-    len = 6 + sizeof(config_pack_2);
-    uint16_t crc = calculate_crc(buf, len);
-    buf[len] = (uint8_t)crc;
-    buf[len + 1] = (uint8_t)(crc >> 8);
-    buf[len + 2] = '*';
-    
-	free(config_pack);
-    return len + 3;
-}
-static uint16_t read_pack_3(uint8_t *buf)
-{
-    uint16_t len = 0;
-
-	config_pack_3 *config_pack = (config_pack_3*)malloc(sizeof(config_pack_3));
-    memcpy(&config_pack->mqtt_cfg, &mqtt_cfg, sizeof(mqtt_cfg_t));
-
-    memcpy(&buf[DATA], config_pack, sizeof(config_pack_3));
-    len = 6 + sizeof(config_pack_3);
-    uint16_t crc = calculate_crc(buf, len);
-    buf[len] = (uint8_t)crc;
-    buf[len + 1] = (uint8_t)(crc >> 8);
-    buf[len + 2] = '*';
-
-	free(config_pack);
-    return len + 3;
-}
-static uint16_t read_pack_4(uint8_t *buf)
-{
-    uint16_t len = 0;
-    struct tm t = ds1302_get_time();
-	system_cfg.calibration_hour = t.tm_hour;
-	system_cfg.calibration_minute = t.tm_min;
-	system_cfg.calibration_second = t.tm_sec;
-    config_pack_4 *config_pack = (config_pack_4*)malloc(sizeof(config_pack_4));
-    memcpy(&config_pack->condition_cfg, &condition_cfg, sizeof(condition_cfg_t));
-    memcpy(&config_pack->system_cfg, &system_cfg, sizeof(system_cfg_t));
-
-    memcpy(&buf[DATA], config_pack, sizeof(config_pack_4));
-    len = 6 + sizeof(config_pack_4);
-    uint16_t crc = calculate_crc(buf, len);
-    buf[len] = (uint8_t)crc;
-    buf[len + 1] = (uint8_t)(crc >> 8);
-    buf[len + 2] = '*';
-
-	free(config_pack);
-    return len + 3;
+    return (uint16_t)(p[0] | (p[1] << 8));
 }
 
-static uint16_t pack_reply(uint8_t *buf)
+/* 生成应答头：CMD、ARG 与请求一致，STATUS 和错误码清零 */
+static void reply_begin(uint8_t *out, const uint8_t *req)
 {
-    uint16_t len = 6;
-    uint16_t crc = calculate_crc(buf, len);
-    buf[len] = (uint8_t)crc;
-    buf[len + 1] = (uint8_t)(crc >> 8);
-    buf[len + 2] = '*';
+    memset(out, 0, CFG_TOOL_HEADER);
+    out[0] = '#';
+    out[CMD] = req[CMD];
+    out[ARG] = req[ARG];
+}
 
-    return len + 3;
-}
-static uint16_t pack_error_reply(uint8_t *buf)
+/* 补 CRC 和结束符，data_len 是 DATA 部分的长度，返回整帧长度 */
+static uint16_t reply_end(uint8_t *out, uint16_t data_len)
 {
-    buf[STATUS] = 0xFF;
-    uint16_t len = 6;
-    uint16_t crc = calculate_crc(buf, len);
-    buf[len] = (uint8_t)crc;
-    buf[len + 1] = (uint8_t)(crc >> 8);
-    buf[len + 2] = '*';
+    uint16_t n = CFG_TOOL_HEADER + data_len;
+    uint16_t crc = calculate_crc(out, n);
 
-    return len + 3;
+    out[n] = (uint8_t)crc;
+    out[n + 1] = (uint8_t)(crc >> 8);
+    out[n + 2] = '*';
+    return n + 3;
 }
-static void parse_pack_1(uint8_t *buf, uint16_t len)
-{
-    if(len < sizeof(config_pack_1)) return;
-    
-    config_pack_1 *config_pack = (config_pack_1*)malloc(sizeof(config_pack_1));
-    memcpy(config_pack, &buf[DATA], sizeof(config_pack_1));
-    memcpy(&machine_cfg, &config_pack->machine_cfg, sizeof(machine_cfg_t));
-    memcpy(&serial_port_cfg, &config_pack->serial_port_cfg, MAX_SERIAL_PORT_NUM * sizeof(serial_port_cfg_t));
-    memcpy(&network_cfg, &config_pack->network_cfg, sizeof(network_cfg_t));
-    memcpy(&apn_cfg, &config_pack->apn_cfg, sizeof(apn_cfg_t));
-    memcpy(&di_cfg, &config_pack->di_cfg, sizeof(di_cfg_t));
-    memcpy(&do_cfg, &config_pack->do_cfg, sizeof(do_cfg_t));
-    memcpy(&ai_cfg, &config_pack->ai_cfg, sizeof(ai_cfg_t));
-	free(config_pack);
-}
-static void parse_pack_2(uint8_t *buf, uint16_t len)
-{
-    if(len < sizeof(config_pack_2)) return;
-    
-    config_pack_2 *config_pack = (config_pack_2*)malloc(sizeof(config_pack_2));
-    memcpy(config_pack, &buf[DATA], sizeof(config_pack_2));
-    memcpy(&mb_tcp_cfg, &config_pack->mb_tcp_cfg,  sizeof(mb_tcp_cfg_t));
-    memcpy(&mb_serial_cfg[0], &config_pack->mb_serial_cfg, sizeof(mb_serial_cfg_t));
-	free(config_pack);
-}
-static void parse_pack_3(uint8_t *buf, uint16_t len)
-{
-    if(len < sizeof(config_pack_3)) return;
-    
-    config_pack_3 *config_pack = (config_pack_3*)malloc(sizeof(config_pack_3));
-    memcpy(config_pack, &buf[DATA], sizeof(config_pack_3));
-    memcpy(&mqtt_cfg, &config_pack->mqtt_cfg,  sizeof(mqtt_cfg_t));
-	free(config_pack);
-}
-static void parse_pack_4(uint8_t *buf, uint16_t len)
-{
-    if(len < sizeof(config_pack_4)) return;
-    
-    config_pack_4 *config_pack = (config_pack_4*)malloc(sizeof(config_pack_4));
-    memcpy(config_pack, &buf[DATA], sizeof(config_pack_4));
-    memcpy(&condition_cfg, &config_pack->condition_cfg, sizeof(condition_cfg_t));
-    memcpy(&system_cfg, &config_pack->system_cfg, sizeof(system_cfg_t));
-	free(config_pack);
-}
-static int parse_upgrade_data(uint8_t *buf, uint16_t len)
-{
-    if(len < sizeof(upgrade_info_t)) return -1;
 
-	static uint32_t crc = 0;
-	static int upgrade_cnt;
-    upgrade_info_t upgrade_info;
-    memcpy(&upgrade_info, &buf[DATA], sizeof(upgrade_info_t));
-    if(upgrade_info.cnt == 0) 
+static uint16_t reply_ok(uint8_t *out, const uint8_t *req, uint16_t data_len)
+{
+    reply_begin(out, req);
+    return reply_end(out, data_len);
+}
+
+/* 失败应答：STATUS = 0xFF，错误码放在原来恒为 0 的第 4、5 字节，没有 DATA */
+static uint16_t reply_error(uint8_t *out, const uint8_t *req, uint16_t code)
+{
+    reply_begin(out, req);
+    out[STATUS] = 0xFF;
+    out[ERRCODE] = (uint8_t)code;
+    out[ERRCODE + 1] = (uint8_t)(code >> 8);
+    return reply_end(out, 0);
+}
+
+/* 在调用者的缓冲里先写好 DATA，再调用 reply_ok，所以 DATA 的起点固定是 out + DATA */
+static uint16_t do_broadcast(const uint8_t *req, uint8_t *out, const char *local_ip)
+{
+    broadcast_reply_t r;
+
+    memset(&r, 0, sizeof(r));
+    if(local_ip != NULL)
     {
-        upgrade_cnt = 0;
-		crc = crc32_init();
-		LOG(INFO, "upgrade start\n");
+        strncpy(r.ip, local_ip, sizeof(r.ip) - 1);
     }
-    
-	if(upgrade_info.cnt != upgrade_cnt++)
-    {
-		LOG(ERR, "upgrade cnt error : %d, %d\n", upgrade_info.cnt, upgrade_cnt);
-        return -1;
-    }
-
-	if(upgrade_info.len != 0 && upgrade_info.len <= 2048)
-	{
-		if(upgrade_info.cnt % 2 == 0)
-		{
-			erase_spi_flash(2048 * upgrade_info.cnt, 4096);
-		}
-		uint8_t *data = malloc(2048);
-		memcpy(data, &buf[DATA + sizeof(upgrade_info_t)], upgrade_info.len);
-		write_spi_flash(upgrade_info.cnt * 2048, upgrade_info.len, data);
-		crc = crc32_update(crc, data, upgrade_info.len);
-		free(data);
-	}
-	else
-		return -1;
-	    
-    if(upgrade_info.isLastChunk == 0)
-    {
-        return 0;
-    }
-    else 
-    {
-		crc = crc32_final(crc);
-		LOG(INFO, "upgrade chunk num : %d, file length : %d, crc : %d, cal crc : %d\n", 
-			upgrade_cnt, upgrade_info.file_length, upgrade_info.crc, crc);
-
-		if(crc != upgrade_info.crc)
-		{
-			LOG(INFO, "check crc failed, no upgrade\n");
-			return -1;
-		}
-		else
-		{
-			LOG(INFO, "upgrade ok\n");
-		}
-		
-		//update file info
-		erase_spi_flash(SPI_FLASH_UPGRADE_FILE_INFO_SECTOR * 4096, 4096);	
-		upgrade_file_info_t file_info;
-		memset(&file_info, 0, sizeof(upgrade_file_info_t));
-		file_info.flag = WILL_UPGRADE;
-		if((upgrade_info.cnt + 1) % 2 == 0)
-			file_info.sector_num = (upgrade_info.cnt + 1) / 2;
-		else 
-			file_info.sector_num = (upgrade_info.cnt + 1) / 2 + 1;
-		write_spi_flash(SPI_FLASH_UPGRADE_FILE_INFO_SECTOR * 4096,
-			sizeof(upgrade_file_info_t), (uint8_t*)&file_info);
-		
-        return 1;
-    }
+    strncpy(r.device_name, machine_cfg.device_name, sizeof(r.device_name) - 1);
+    memcpy(&out[DATA], &r, sizeof(r));
+    return reply_ok(out, req, sizeof(r));
 }
 
-int handle_config_tool(uint8_t *buf, uint16_t len, uint8_t *out)
+static uint16_t do_connect(const uint8_t *req, uint8_t *out)
 {
-    if(buf[0] != '#' || buf[len - 1] != '*') 
-	{
-		return -1;
-	}
-    uint16_t crc = calculate_crc(buf, len - 3);
-    if(crc != (0x100 * buf[len - 2] + buf[len - 3])) 
-	{
-		return -2;
-	}
+    connect_reply_t r;
 
-#ifdef DEBUG_CONFIG_TOOL
-	LOG(INFO, "config_tool cmd : %d, arg : %d\n", buf[CMD], buf[ARG]);
-#endif
-	
-    uint16_t out_len = 0;
-    memcpy(out, buf, 6);
-    if(buf[CMD] == BROADCAST_CMD)
-    {
-        out_len = pack_broadcast(out);
-    }
-    else if(buf[CMD] == CONNECT_CMD)
-    {
-        out_len = pack_connect(out);
-    }
-    else if(buf[CMD] == RESTORE_DEFAULT)
-    {
-        default_config();
-        storage_config();
-		LOG(INFO, "restore default config\n");
-        memcpy(out,  buf, len);
-        out_len = len;
-    }
-    else if(buf[CMD] == RESTART)
-    {
-        memcpy(out,  buf, len);
-        out_len = len;
-    }
-    else if(buf[CMD] == CALIBRATION_TIME)
-    {
-		calibration_time_data_t c;
-		memcpy(&c, &buf[DATA], sizeof(calibration_time_data_t));
-		ds1302_set_time(c.hour, c.minute, c.second);
-        memcpy(out,  buf, len);
-        out_len = len;
-   }
-    else if(buf[CMD] == READ_CMD)
-    {
-        switch (buf[ARG])
-        {
-        case 1:
-            out_len = read_pack_1(out);
-            break;
-        case 2:
-            out_len = read_pack_2(out);
-            break;
-        case 3:
-            out_len = read_pack_3(out);
-            break;
-        case 4:
-            out_len = read_pack_4(out);
-            break;
-        default:
-            break;
-        }
-    } 
-    else if(buf[CMD] == WRITE_CMD)
-    {
-        switch (buf[ARG])
-        {
-        case 1:
-            parse_pack_1(buf, len);
-            break;
-        case 2:
-            parse_pack_2(buf, len);
-            break;
-        case 3:
-            parse_pack_3(buf, len);
-            break;
-        case 4:
-            parse_pack_4(buf, len);
+    memset(&r, 0, sizeof(r));
+    r.version_code = version_code;
+    strncpy(r.device_model, machine_cfg.device_model, sizeof(r.device_model) - 1);
+    r.cfg_ver = CFG_VER;
+    r.cfg_len = (uint16_t)config_blob_size();
+    memcpy(&out[DATA], &r, sizeof(r));
+    return reply_ok(out, req, sizeof(r));
+}
 
-            storage_config();
-            break;
-        default:
-            break;
-        }
-        out_len = pack_reply(out);
-    }
-    else if(buf[CMD] == UPGRADE)
+/* 解析并检查读写请求头，成功返回 0，失败返回应答错误码 */
+static int parse_rw(const uint8_t *data, uint16_t dlen, uint16_t extra, rw_req_t *rw)
+{
+    if(dlen < sizeof(rw_req_t))
     {
-        int ret = parse_upgrade_data(buf, len);
-        if(ret == 0) 
-        {
-            return 0;
-        }
-        else if(ret < 0)
-        {
-            out_len = pack_error_reply(out);
-        }
-        else 
-        {
-            out_len = pack_reply(out);
-        }
+        return CFG_TOOL_ERR_LENGTH;
     }
-    return out_len;
+    rw->offset = rd16(data);
+    rw->len = rd16(data + 2);
+    if(rw->len == 0 || rw->len > CFG_TOOL_CHUNK)
+    {
+        return CFG_TOOL_ERR_RANGE;
+    }
+    /* WRITE 的数据区长度必须正好等于声明的 len，READ 不带数据 */
+    if(dlen != sizeof(rw_req_t) + extra * rw->len)
+    {
+        return CFG_TOOL_ERR_LENGTH;
+    }
+    return 0;
+}
+
+static uint16_t do_read(const uint8_t *req, const uint8_t *data, uint16_t dlen,
+                        uint8_t *out, uint16_t out_size)
+{
+    rw_req_t rw;
+    int err = parse_rw(data, dlen, 0, &rw);
+
+    if(err != 0)
+    {
+        return reply_error(out, req, (uint16_t)err);
+    }
+    if(CFG_TOOL_OVERHEAD + sizeof(rw_req_t) + rw.len > out_size)
+    {
+        return reply_error(out, req, CFG_TOOL_ERR_REPLY_SIZE);
+    }
+    if(config_blob_read(rw.offset, &out[DATA + sizeof(rw_req_t)], rw.len) != 0)
+    {
+        return reply_error(out, req, CFG_TOOL_ERR_RANGE);
+    }
+    memcpy(&out[DATA], &rw, sizeof(rw_req_t));
+    return reply_ok(out, req, (uint16_t)(sizeof(rw_req_t) + rw.len));
+}
+
+static uint16_t do_write(const uint8_t *req, const uint8_t *data, uint16_t dlen, uint8_t *out)
+{
+    rw_req_t rw;
+    int err = parse_rw(data, dlen, 1, &rw);
+
+    if(err != 0)
+    {
+        return reply_error(out, req, (uint16_t)err);
+    }
+    if(config_blob_write(rw.offset, data + sizeof(rw_req_t), rw.len) != 0)
+    {
+        return reply_error(out, req, CFG_TOOL_ERR_RANGE);
+    }
+    memcpy(&out[DATA], &rw, sizeof(rw_req_t));
+    return reply_ok(out, req, sizeof(rw_req_t));
+}
+
+/* 把写 Flash 的返回值转成应答：校验失败带上段号，其它按 Flash 错误处理 */
+static uint16_t reply_save_result(const uint8_t *req, uint8_t *out, int ret)
+{
+    if(ret == 0)
+    {
+        return reply_ok(out, req, 0);
+    }
+    if(ret < CFG_COMMIT_ERR_VALIDATE && ret >= CFG_COMMIT_ERR_VALIDATE - 0xFF)
+    {
+        return reply_error(out, req, (uint16_t)(CFG_TOOL_ERR_VALIDATE | (CFG_COMMIT_ERR_VALIDATE - ret)));
+    }
+    return reply_error(out, req, CFG_TOOL_ERR_FLASH);
+}
+
+static uint16_t do_calibration(const uint8_t *req, const uint8_t *data, uint16_t dlen, uint8_t *out)
+{
+    calibration_time_data_t c;
+    struct tm t;
+    int ret;
+
+    if(dlen != sizeof(calibration_time_data_t))
+    {
+        return reply_error(out, req, CFG_TOOL_ERR_LENGTH);
+    }
+    memcpy(&c, data, sizeof(c));
+    memset(&t, 0, sizeof(t));
+    t.tm_year = (int)c.year - 1900;
+    t.tm_mon = (int)c.month - 1;
+    t.tm_mday = c.day;
+    t.tm_hour = c.hour;
+    t.tm_min = c.minute;
+    t.tm_sec = c.second;
+    ret = sys_time_set(&t);
+    if(ret != SYS_TIME_OK)
+    {
+        return reply_error(out, req, CFG_TOOL_ERR_TIME);
+    }
+    return reply_ok(out, req, 0);
+}
+
+int handle_config_tool(const uint8_t *buf, uint16_t len, uint8_t *out, uint16_t out_size,
+                       const char *local_ip)
+{
+    const uint8_t *data;
+    uint16_t dlen, crc;
+
+    if(buf == NULL || out == NULL || out_size < CFG_TOOL_OVERHEAD)
+    {
+        return CFG_TOOL_DROP_BUFFER;
+    }
+    /* 先检查整帧，len 小于最小帧时下面的 len - 3 会下溢 */
+    if(len < CFG_TOOL_OVERHEAD || buf[0] != '#' || buf[len - 1] != '*')
+    {
+        return CFG_TOOL_DROP_FRAME;
+    }
+    crc = calculate_crc(buf, len - 3);
+    if(crc != (uint16_t)(buf[len - 3] | (buf[len - 2] << 8)))
+    {
+        return CFG_TOOL_DROP_CRC;
+    }
+    data = &buf[DATA];
+    dlen = len - CFG_TOOL_OVERHEAD;
+
+    switch(buf[CMD])
+    {
+    case BROADCAST_CMD:
+        if(out_size < CFG_TOOL_OVERHEAD + sizeof(broadcast_reply_t))
+            return reply_error(out, buf, CFG_TOOL_ERR_REPLY_SIZE);
+        return do_broadcast(buf, out, local_ip);
+    case CONNECT_CMD:
+        if(out_size < CFG_TOOL_OVERHEAD + sizeof(connect_reply_t))
+            return reply_error(out, buf, CFG_TOOL_ERR_REPLY_SIZE);
+        return do_connect(buf, out);
+    case READ_CMD:
+        return do_read(buf, data, dlen, out, out_size);
+    case WRITE_CMD:
+        if(out_size < CFG_TOOL_OVERHEAD + sizeof(rw_req_t))
+            return reply_error(out, buf, CFG_TOOL_ERR_REPLY_SIZE);
+        return do_write(buf, data, dlen, out);
+    case COMMIT_CMD:
+        return reply_save_result(buf, out, config_blob_commit());
+    case RESTORE_DEFAULT:
+        /* 默认值写进暂存区和 Flash，和提交一样重启后生效 */
+        return reply_save_result(buf, out, config_restore_default());
+    case RESTART:
+        return reply_ok(out, buf, 0);
+    case CALIBRATION_TIME:
+        return do_calibration(buf, data, dlen, out);
+    case UPGRADE:
+    default:
+        return reply_error(out, buf, CFG_TOOL_ERR_UNSUPPORTED);
+    }
 }
