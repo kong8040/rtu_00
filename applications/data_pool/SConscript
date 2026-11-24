@@ -1,0 +1,10 @@
+from building import *
+import os
+
+cwd = GetCurrentDir()
+group = []
+src = Glob('*.c')
+CPPPATH = [cwd]
+
+group = group + DefineGroup('data_pool', src, depend = [''], CPPPATH = CPPPATH)
+Return('group')
