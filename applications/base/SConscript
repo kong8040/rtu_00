@@ -2,7 +2,7 @@ from building import *
 
 cwd = GetCurrentDir()
 # base 模块分批迁移：外部时钟，以及 DI/DO/脉冲/DO 掉电保持/指示灯
-src = ['ds1302.c', 'io.c', 'pulse.c', 'do_store.c', 'indicator.c', 'io_test.c']
+src = ['ds1302.c', 'io.c', 'pulse.c', 'do_store.c', 'indicator.c', 'io_test.c', 'cs1237.c']
 CPPPATH = [cwd]
 
 group = DefineGroup('base', src, depend = [''], CPPPATH = CPPPATH)
