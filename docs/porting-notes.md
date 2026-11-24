@@ -130,13 +130,13 @@
 
 ## 配置模块（已完成，已上板验证）
 
-- 文件：applications/config/config.c/h（类型、默认值、校验、暂存区）、config_store.c/h（带头部和 CRC 的整块存储，只依赖 FAL）、config_test.c（cfg_test、cfg_init、cfg_opt 命令）。config_tool.c/h 仍是 rtu_s 原样代码，不参与编译。
+- 文件：applications/config/config.c/h（类型、默认值、校验、暂存区）、config_store.c/h（带头部和 CRC 的整块存储，只依赖 FAL）、config_tool.c/h（上位机协议，一帧一应答，不依赖网络层和 RT-Thread）、config_test.c（cfg_test、cfg_init、cfg_opt）、config_tool_test.c（cfgtool_test、cfgtool_hex）。
 - 存储：cfg 分区放 config_blob_t（4868 字节），头部 cfg_header_t{magic, ver, len, seq, crc} 在最前，写入顺序为擦除、写负载、最后写头部，写后读回校验 CRC。断电最坏结果是头部无效，下次开机回到默认值，不会读到垃圾。只擦需要的扇区（原代码在 8KB 的 opt 分区里擦 16KB，FAL 会拒绝）。
 - opt 分区放 option_t（9 字节，DI/DO/AI/串口路数，上限 32），用 cfg_opt 设置，不随「恢复默认」丢失。first_run_flag 去掉。
 - 开机 config_init()：opt 和 cfg 各自加载，空白、CRC 错、版本不符就恢复默认并写回。main 总是先调用它。
 - 配置重启后生效。上位机读写暂存区，commit 时校验并写 Flash，不改运行中的配置，因此不需要锁，也没有改 sys/。
 - 结构体大小用 CFG_STATIC_ASSERT 锁住，修改字段要同时改 CFG_VER 和上位机 DAL/ConfigData.cs。
-- 上位机协议（待重写 config_tool.c）：GET_CFG_INFO 返回 ver 和 len，READ_CFG(offset, n)，WRITE_CFG(offset, n, data) 写暂存区，COMMIT_CFG 校验并持久化。固件不认识字段，上位机拼成一个结构体 Marshal。上位机先比较 ver，不一致就提示版本不匹配。
+- 上位机协议（已重写，见「配置工具协议」）：整块按偏移读写，COMMIT 校验并持久化，固件不认识字段，上位机拼成一个结构体 Marshal，先比较 ver 和 len。
 - 板上验证：cfg_test 全部 PASS；cfg_init wipe 后默认值正确且重启后保持；cfg_init corrupt 报 CRC 错并恢复默认；cfg_opt 重启后保持。
 - 未做：旧格式迁移（按没有现场设备处理）、A/B 双份、写入中途断电的压力测试。
 
@@ -150,7 +150,7 @@
 - DS1302：applications/base/ds1302.c/h，突发读写（0xBF/0xBE）保证秒分时日期一致，检查停止位和 BCD，12 小时制，tm 全部初始化。引脚 PA4/PA5/PA6（RTC_CE/SCLK/SDA）和微秒延时直接用 rt_pin_* 和 rt_hw_us_delay，不再加 port 层（用户决定）。
 - 板上验证：突发读 1000 次无异常，闰日 2024-02-29 到 03-01 正确，复位后同步一致。
 - 未验证：DS1302 备用电池断电保持。
-- config_tool.c 里原来调用 ds1302_get_time/set_time 的地方，重写时改成 sys_time_get/set。
+- config_tool.c 的校时已改为 sys_time_set（包里带完整的年月日时分秒）。
 
 ## data_pool 设计（已确认，实施中）
 
@@ -171,6 +171,23 @@ rtu_s 的 data_pool 是扁平的「字符串 key → data_t 指针」hashmap，k
 - strcpy 无长度限制。另外 rtu_s 的 storage_proto_data 把 proto_data->num 字节（最大 128）拷进 str[10]，是越界写，在 protocol 迁移时修；
 - destory_data_from_pool 对未初始化的指针 free；
 - set_data_to_pool 里 data->type = item->type 是对调用者临时结构的赋值，没有作用，去掉。
+
+## 配置工具协议（已完成，固件和上位机都已改，已联调）
+
+- 帧格式不变：`'#' | CMD | ARG | STATUS | ERR_L | ERR_H | DATA | CRC16 低字节在前 | '*'`，CRC 为 Modbus CRC16。应答的 CMD、ARG 与请求一致，STATUS=0 成功，0xFF 失败，失败时第 4、5 字节是错误码（原来恒为 0）。
+- READ(2)：请求 `{offset u16, len u16}`，应答 `{offset, len}` + 数据。WRITE(3)：请求 `{offset, len}` + 数据，只写固件的暂存区，应答回显 `{offset, len}`。每帧最多 512 字节，整块 4868 字节共 10 帧，单帧约 525 字节，不会 IP 分片。COMMIT(8，新增)：校验暂存区并写 Flash，重启后生效。RESTORE_DEFAULT(4)：默认值写进暂存区和 Flash，重启后生效。RESTART(5)：只回应答，真正的重启由 udp_bll 和 serial_port_bll 在发完应答后根据 buf[CMD] 执行。CALIBRATION_TIME(6)：`{year u16, month, day, hour, minute, second, reserved}` 共 8 字节，调用 sys_time_set。UPGRADE(7)：暂时一律回 0x0004。
+- CONNECT(1) 应答在 `{version_code, device_model[20]}` 后新增 `cfg_ver u16`、`cfg_len u16`，上位机必须和自己的 CFG_VER、ConfigBlob 大小一致才继续。
+- 错误码：0x0001 数据长度不符，0x0002 offset 或 len 越界或为 0，0x0003 写 Flash 失败，0x0004 命令不支持，0x0005 应答缓冲放不下，0x0006 时间非法，0x01xx 提交校验失败（xx 是 config_validate 的段号：1 串口，3 DI，4 DO，5 AI，6 Modbus TCP，7 Modbus 串口，8 MQTT，9 条件，10 系统）。
+- handle_config_tool(buf, len, out, out_size, local_ip)：返回应答长度，负数表示这帧不需要应答（-1 不是完整帧，-2 CRC 错，-3 应答缓冲小于最小帧）。local_ip 只用于广播应答，串口传 NULL。检查了 len 下溢、数据长度与声明不符、offset+len 溢出，没有 malloc，应答先清零。config_blob_commit 返回 CFG_COMMIT_ERR_VALIDATE(-200) + 段号区分校验错误和存储错误（两个范围原来重叠）。
+- 上位机（D:/code/rtu/Tool，C# WPF，.NET Framework 4.7.2）：
+  - ConfigData.cs：新增 ConfigBlob（与 config_blob_t 字节一致，Pack=4，启动前后可用 Marshal.SizeOf 对 4868），BlobToPacks/PacksToBlob 在整块和界面用的 configPack1~4 之间转换，所以各个 ViewModel 没有改；AI_NUM 改为 32；NetworkCfg.mac 原来声明成 ByValTStr，6 字节 MAC 当字符串封送会被破坏，改为 byte[6]；ReplayConnect 增加 cfgVer、cfgLen；CalibrationTimeData 改为带年月日；新增 CFG_VER、CFG_CHUNK。
+  - Common.cs：CfgCmd 增加 COMMIT_CMD，CfgPos 增加 ERRCODE，新增 BuildFrame。
+  - 新增 BLL/ConfigLink.cs：UDP 和串口共用的「发一帧等应答」，带超时和重试，丢弃过期的迟到应答（原来 NetComm.UdpSendRecv 没有超时）。
+  - BLL/UpDownLoad.cs 改成 async：读取 = CONNECT 检查版本 → 逐块 READ → 拆给界面；下载 = 先整块读出设备配置（界面没有用到的部分，比如第二路 Modbus 串口，保持设备上的值）→ 用界面覆盖 → 逐块 WRITE → COMMIT；COMMIT 失败时提示是哪一段配置的值非法。恢复默认后自动重读。升级入口用 UPGRADE_SUPPORTED=false 关闭，等 Bootloader。
+  - SystemViewModel：校时包日期取电脑日期；读取后校时默认值取电脑当前时间（固件不再把当前时间写进配置读回来，system_cfg.calibration_* 只是保留字段）。ConnectViewModel：旧固件的短应答加长度保护。
+- 构建上位机：`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\MSBuild.exe Tool.sln -p:Configuration=Debug "-p:CscToolPath=C:\Program Files\dotnet\sdk\11.0.100\Roslyn\bincore" -p:CscToolExe=csc.exe -p:UseSharedCompilation=false`。系统自带的 Framework MSBuild 只带 C# 5 编译器，而上位机用了 C# 6 语法（using static 等），所以要换成 .NET SDK 里的 Roslyn；`dotnet msbuild` 不行，缺 WPF 的 XAML 标记编译。
+- 验证：固件 cfgtool_test 和 cfgtool_test restore 全部通过；用 C# 测试程序（复用上位机真实的 BuildFrame、Crc16、ConfigBlob 封送）经控制台桥 cfgtool_hex（clr/add/run，控制台一行最多 80 字符）走完整流程，19 项全部通过：连接版本检查、广播、分块读、改配置、分块写、提交、回读逐字节一致、第二路 Modbus 保持不变、非法值被拒并给出 MQTT 段号 0x0108、还原、校时、重启应答、升级被拒。
+- 未验证：上位机 WPF 界面本身（没有人点按钮）和真实的 UDP、串口传输（udp_bll、serial_port_bll 还没有迁移，传输层逻辑只在 ConfigLink 里写了，没有跑过）。上位机仓库里有你自己未提交的改动，我的改动和它们混在同一批文件里，没有提交。
 
 ## 待核实
 
