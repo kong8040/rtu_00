@@ -152,35 +152,25 @@
 - 未验证：DS1302 备用电池断电保持。
 - config_tool.c 里原来调用 ds1302_get_time/set_time 的地方，重写时改成 sys_time_get/set。
 
-## data_pool 设计建议（待用户确认，尚未改代码）
+## data_pool 设计（已确认，实施中）
 
-rtu_s 的 data_pool 是扁平的「字符串 key → data_t 指针」hashmap，key 格式为 `通道.device_id.addr.reg_type[.bit]`（十六进制）。ch_key[ch].key[dev][reg] 只是预先生成好的 key 缓存，上传时用来遍历，真正的层级信息在配置 mb_serial_cfg[ch].master.registers[reg] 里。已核对的事实：
-- 写入方：每个通道一个轮询线程，storage_proto_data → set_data_to_pool。读取方：MQTT 线程，things_cloud 遍历配置，get_data_from_pool，status<=0 的点跳过。
-- protocol.read 成功返回 1，失败返回负数（-1 超时类，-5 起为长度和校验类，再叠加偏移），所以 status>0 才表示值有效；set_data_to_pool 在 status<=0 时保留旧值，只更新 status 和 time。
-- 点位集合只在开机时由配置建立，运行期不增删；而配置又是重启后才生效，所以结构在运行期不会变化。
+rtu_s 的 data_pool 是扁平的「字符串 key → data_t 指针」hashmap，key 格式 `通道.device_id.addr.reg_type[.bit]`（十六进制）。ch_key 只是配置层级到 key 的缓存，真正的层级在 mb_serial_cfg[ch].master.registers[reg]。下发走 tag 扫配置，不经过 ch_key。protocol.read 成功返回 1，失败返回负数，所以 status>0 才是有效值，status<=0 时保留旧值只更新状态。
 
-建议做法（按推荐程度）：
-1. **推荐：点位表。** 开机时按配置建一个静态数组 `point[]`（上限 MAX_SERIAL_PORT_NUM × MAX_REG_NUM = 80，每点约 80 字节，不用 malloc），每点存 key、tag、通道、设备 id、数据类型、ratio 和一份 data_t。轮询线程按下标写入，上传按配置顺序遍历数组，不需要任何字符串查找，也就不需要 ch_key。按 key 查找（下发时按 tag 找点、调试）用开机时建好的只读排序索引做二分或一个只读 hashmap，建好后不再修改，查找不用加锁。MQTT「按设备上传」靠点位按（通道、设备）连续排列，给出区间或带过滤的遍历接口。好处：无堆、无 key 生命周期问题、地址固定、确定性好，直接解决旧代码里 ch_key 的 malloc/free、重复 key、free 未初始化指针等问题。
-2. 备选：保持 rtu_s 结构（hashmap + 互斥锁），只修 bug。可行，但上传仍要一套 ch_key 之类的外部索引，key 所有权要人工保证。
-3. 不建议：继续使用 third/map_port（rtu_s 里没有调用点，设计不贴合这个场景）。
+确认的方案：
+- **按需分配的点位 + 惰性 hashmap 索引，不换库，不修改 third/hashmap.c。** 每个点注册时单独 malloc 一次，开机后不释放；没有配置采集功能就一个点都不分配。hashmap 只在第一次注册时创建，不用时不占那 3KB。以后接入 Modbus TCP 等协议，各协议线程各自注册，不依赖固定上限。
+- key 存在点位结构里（hashmap 只借用 key 指针，所以点位必须长期有效），去掉 ch_key。key 用 snprintf 拼到 48 字节缓冲，截断就拒绝注册（旧代码 malloc(32) 加 %llx，64 位 device_id 和 addr 最长 42 字符会越界）。
+- 轮询线程注册时拿到点位句柄，之后读写直接用句柄，不再查找。按设备上传：点位带 ch 和 dev_id，按注册顺序串成链表，pool_foreach 按通道和设备过滤。
+- 锁：沿用 sys/mutex.h 的 DATA_POOL_MUTEX。注册、写入、读取都在锁内，临界区只做 memcpy，不做 IO、日志、cJSON 分配；上传时先拷成局部快照再在锁外组 JSON。
+- **时间戳用 sys_tick_ms()（新增，sys/sys_tick.h，内部用 rt_tick_get，是新增的 RT-Thread 用法，隔离在 sys/ 内，换单片机时只重写这一个函数）**，入池时由 data_pool 取，不用日历时间。理由：不会失败，没有开机同步前 2000 年被误判过期的特例，data_pool 不依赖 sys_time。32 位毫秒计数 49 天回绕，用无符号相减，对 2 分钟间隔没有影响。data_t 里的 time_t time 字段去掉。
+- **过期阈值固定常量 POOL_EXPIRE_SEC 120**（用户决定），写在 data_pool.h，不做成注册参数。过期的点按无效处理，上传跳过，pool_get 返回独立的 POOL_EXPIRED，区分「读失败」和「太久没更新」。轮询一圈的时间超过阈值是配置本身不合理，需要时在 config_validate 里检查。
+- 接口：pool_register(key, tag, type, ratio, ch, dev_id)、pool_find(key)、pool_set(p, status, value)、pool_get(p, out)、pool_foreach(ch, dev_id, cb, arg)。
 
-不论哪种，都要做的修复：
-- 先判 hashmap_get/查找结果再 memcpy（rtu_s 在 get_data_from_pool 里先 memcpy，key 不存在时从 NULL 拷贝）；
-- 查重和插入在同一临界区；
-- 字符串拷贝必须带长度（STRING_TYPE 的 str 只有 10 字节，rtu_s 的 storage_proto_data 把 proto_data->num 字节拷进 str[10]，最大可到 128，是越界写，protocol 迁移时修）；
-- 点的 insert 失败要返回错误码，旧代码永远返回 0；
-- 销毁函数不要释放未初始化的指针。
-
-锁：
-- 值的读写要保持一致（status、值、时间一起），写入方和读取方不在同一线程，需要一把锁。沿用 sys/mutex.h 里已有的 DATA_POOL_MUTEX（RT-Thread 封装在 sys/ 内，业务层不直接依赖）。
-- 临界区只做 memcpy，不做 IO、不打日志、不做 cJSON 分配。上传时先在锁内把要上传的点拷贝成局部快照，再在锁外组 JSON，避免 MQTT 线程拖住轮询线程。
-- 时间戳由写入方传入（或统一取 sys_time），data_pool 自己不调用 time()。
-
-待你确认：
-1. 采用点位表（推荐）还是保留 hashmap；
-2. 去掉 ch_key（建议去掉）；
-3. 时间戳由调用方传入，还是 data_pool 内部取 sys_time；
-4. 上传是否需要「数据过期」判断（轮询线程挂了时 status 一直是 1，需要用 time 判断超时）。
+必须修的旧问题：
+- get_data_from_pool 先 memcpy 后判查找结果，key 不存在时从 NULL 拷贝；
+- insert 的查重和插入不在同一临界区，重复 key 时 hashmap_put 会 size++，失败也返回 0；
+- strcpy 无长度限制。另外 rtu_s 的 storage_proto_data 把 proto_data->num 字节（最大 128）拷进 str[10]，是越界写，在 protocol 迁移时修；
+- destory_data_from_pool 对未初始化的指针 free；
+- set_data_to_pool 里 data->type = item->type 是对调用者临时结构的赋值，没有作用，去掉。
 
 ## 待核实
 
