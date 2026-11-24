@@ -1,33 +1,43 @@
-/*
- * Copyright (c) 2023, RT-Thread Development Team
- *
- * SPDX-License-Identifier: Apache-2.0
- *
- * Change Logs:
- * Date           Author       Notes
- * 2023-07-06     Supperthomas first version
- * 2023-12-03     Meco Man     support nano version
- * 2024-04-13     yuanzihao    adaptation for SkyStar STM32F407 version
- */
 
-#include <board.h>
-#include <rtthread.h>
-#include <drv_gpio.h>
-#ifndef RT_USING_NANO
-#include <rtdevice.h>
-#endif /* RT_USING_NANO */
+#include "sys/log.h"
+#include "sys/delay_m.h"
+#include "sys/sys_time.h"
+#include "config/config.h"
+#include "board_gpio.h"
 
-#define GPIO_LED    GET_PIN(B, 2)
+/* config.h 中声明，上位机读取版本时使用 */
+char version[20] = "v1.00";
+int version_code = 2544;
 
 int main(void)
 {
-    rt_pin_mode(GPIO_LED, PIN_MODE_OUTPUT);
+    int ret;
 
-    while (1)
+    LOG(INFO, "start running, version:%s\n", version);
+
+    /* 必须最先执行：其它模块都依赖已加载的配置 */
+    ret = config_init();
+    if(ret < 0)
     {
-        rt_pin_write(GPIO_LED, PIN_HIGH);
-        rt_thread_mdelay(500);
-        rt_pin_write(GPIO_LED, PIN_LOW);
-        rt_thread_mdelay(500);
+        LOG(ERR, "config_init failed (%d)\n", ret);
     }
+    else if(ret > 0)
+    {
+        LOG(INFO, "config: some parts use default values\n");
+    }
+
+    ret = sys_time_init();
+    if(ret != 0)
+    {
+        LOG(ERR, "sys_time_init returned %d\n", ret);
+    }
+
+    /* 其它模块（io、串口、协议、网络、MQTT 等）随后分批迁移，在这里按顺序加入 */
+
+    while(1)
+    {
+        board_led_toggle(0);
+        delay_ms(500);
+    }
+    return 0;
 }
