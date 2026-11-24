@@ -320,3 +320,75 @@ int cfgtool_test(int argc, char **argv)
     return pass ? 0 : -1;
 }
 MSH_CMD_EXPORT(cfgtool_test, config tool protocol self-test: cfgtool_test [restore]);
+
+/*
+ * 联调用的控制台桥：把上位机真实的请求帧喂给 handle_config_tool，应答以十六进制打印。
+ * udp_bll、serial_port_bll 还没有迁移，控制台又限制一行 80 个字符（FINSH_CMD_SIZE），
+ * 所以分段输入：
+ *   cfgtool_hex clr            清空缓冲
+ *   cfgtool_hex add <hex>      追加一段（每段最多 60 个十六进制字符）
+ *   cfgtool_hex run            处理整帧，输出 "RSP <hex>" 或 "DROP <code>"
+ */
+static uint8_t hex_buf[CFG_TOOL_MAX_REPLY + 16];
+static int hex_len;
+
+static int hex_digit(char c)
+{
+    if(c >= '0' && c <= '9') return c - '0';
+    if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int cfgtool_hex(int argc, char **argv)
+{
+    uint8_t *outbuf;
+    int i, r;
+
+    if(argc >= 2 && strcmp(argv[1], "clr") == 0)
+    {
+        hex_len = 0;
+        rt_kprintf("OK\n");
+        return 0;
+    }
+    if(argc >= 3 && strcmp(argv[1], "add") == 0)
+    {
+        const char *s = argv[2];
+
+        while(hex_digit(s[0]) >= 0 && hex_digit(s[1]) >= 0 && hex_len < (int)sizeof(hex_buf))
+        {
+            hex_buf[hex_len++] = (uint8_t)(hex_digit(s[0]) * 16 + hex_digit(s[1]));
+            s += 2;
+        }
+        rt_kprintf("OK %d\n", hex_len);
+        return 0;
+    }
+    if(argc >= 2 && strcmp(argv[1], "run") == 0)
+    {
+        outbuf = (uint8_t *)malloc(CFG_TOOL_MAX_REPLY + 16);
+        if(outbuf == NULL)
+        {
+            return -1;
+        }
+        r = handle_config_tool(hex_buf, (uint16_t)hex_len, outbuf, CFG_TOOL_MAX_REPLY + 16, "192.168.1.100");
+        if(r < 0)
+        {
+            rt_kprintf("DROP %d\n", r);
+        }
+        else
+        {
+            rt_kprintf("RSP ");
+            for(i = 0; i < r; i++)
+            {
+                rt_kprintf("%02X", outbuf[i]);
+            }
+            rt_kprintf("\n");
+        }
+        free(outbuf);
+        hex_len = 0;
+        return 0;
+    }
+    rt_kprintf("usage: cfgtool_hex clr | add <hex> | run\n");
+    return -1;
+}
+MSH_CMD_EXPORT(cfgtool_hex, config tool console bridge: cfgtool_hex clr|add <hex>|run);
