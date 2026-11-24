@@ -90,7 +90,6 @@ typedef struct
     int status;
     uint8_t type;
     float ratio;
-    time_t time;
     numerical_data_t n_data;
     str_data_t s_data;
 }data_t;
