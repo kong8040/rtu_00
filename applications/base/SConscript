@@ -1,8 +1,8 @@
 from building import *
 
 cwd = GetCurrentDir()
-# base 模块分批迁移，目前只有外部 RTC
-src = ['ds1302.c', 'ext_rtc.c']
+# base 模块分批迁移，目前只有 DS1302 外部时钟
+src = ['ds1302.c']
 CPPPATH = [cwd]
 
 group = DefineGroup('base', src, depend = [''], CPPPATH = CPPPATH)
