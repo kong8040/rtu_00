@@ -20,7 +20,7 @@
 |---|---|---|---|---|---|---|
 | coreMQTT | libraries/coreMQTT | v2.3.1（MQTT 3.1.1） | 2beef04725328923e05e576b884212d53ec97af7 | 2024-07-12 | https://github.com/FreeRTOS/coreMQTT.git | MIT |
 
-- 只复制了上游的 `source/` 和 `LICENSE`，文件内容与上游一致，没有改动。项目自己的配置 `core_mqtt_config.h`、SAL 传输层和测试命令放在 `board/ports/mqtt/`。
+- 只复制了上游的 `source/` 和 `LICENSE`，文件内容与上游一致，没有改动。项目自己的配置 `core_mqtt_config.h`、SAL 传输层和测试命令放在 `applications/net/mqtt/`（2026-11-25 从 board/ports 移来）。
 - 升级时：浅克隆新标签到工程外的临时目录，替换 `libraries/coreMQTT/source/` 和 `LICENSE`，更新本表，重新编译验证。
 
 ## 注意事项

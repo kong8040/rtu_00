@@ -43,6 +43,27 @@
 | 配置和升级通道 | UDP 和串口都支持 |
 | 以太网 | HAL Legacy ETH 加 5.3.0 自带 drv_eth.c，IP101，PHY 复位 PC13 |
 
+## 目录分层规则（2026-11-25 确定并整理完成）
+
+原则：**碰硬件的都在 board，对操作系统的封装在 sys，base 只放纯逻辑**。换芯片或换板子主要改 board，换操作系统主要改 sys。
+
+| 目录 | 放什么 | 现有内容 |
+|---|---|---|
+| `board/ports/` | 一切碰引脚、寄存器、芯片的代码，包括外部芯片驱动 | board_io（DI/DO）、board_ai（选通加 CS1237）、board_rtc（片内时钟 hw_rtc、外部时钟 ds1302、统一接口 board_rtc.h）、board_gpio（LED/按键/PA0）、board_wdt、board_adc、ext_flash、cellular（4G 的 AT 设备注册）、phy_reset |
+| `applications/sys/` | 对操作系统的封装：线程、锁、延时、tick、事件、队列 | task、mutex、delay_m、sys_tick、event、msg_queue，以及业务时间接口 sys_time |
+| `applications/base/` | 不依赖具体硬件和系统的逻辑，只调 board 和 sys 的接口 | io、pulse、do_store、indicator、ai |
+| `applications/net/` | 建立在 socket 之上的协议和网络工具，不直接碰硬件（网卡驱动在 board） | mqtt（coreMQTT 的 SAL 传输层、配置、测试命令）、net_probe |
+| `applications/` 其余 | 业务 | config、data_pool、common、third，以后还有 protocol、bll、iot_cloud |
+
+接口约定：
+- 业务层不出现具体芯片名。时间走 `sys_time` → `board_rtc.h`（`board_rtc_*` 片内、`board_ext_rtc_*` 外部），模拟量走 `ai` → `board_ai.h`（`board_ai_init/sample`，选通、500ms 稳定时间、读一次都在板级层）。
+- 板级接口返回统一的错误码，芯片驱动自己的返回码在板级层映射。
+- DS1302 的引脚和微秒延时直接用 `rt_pin_*`、`rt_hw_us_delay`（用户决定不再加 port 层），搬进 board 后这和"board 是平台相关层"一致。
+
+整理过程：时钟（c8f1668）、ADC（bbc9ff9）、网络（538bb7f）三个提交，都用 `git mv`，历史可追溯，驱动代码本身没有改动，板上验证行为与整理前一致。
+
+board/ports 里没被使用的 BSP 遗留（不删，登记在此）：`drv_filesystem.c`、`ef_fal_port.c`、`soft_spi_flash_init.c`、根目录的 `spi_flash_init.c`、`fal/`、`pm/`。它们由 `BSP_USING_FS`、`BSP_USING_EASYFLASH`、`BSP_USING_SOFT_SPI_FLASH`、`BSP_USING_SPI_FLASH`、`BSP_USING_FAL`、`BSP_USING_ONBOARD_PM` 控制，当前都没有打开，工程也没有引用（核对过：工程用的是 `ext_flash/` 下的 `fal_cfg.h` 和 `spi_flash_init.c`，FAL 的 sfud 移植用 RT-Thread 自带的 `fal_flash_sfud_port.c`）。不删是因为 BSP 的 Kconfig 菜单里这些选项还在，有人在 menuconfig 里打开会找不到文件。
+
 ## 引脚（来自 PIN_Define.xlsx）
 
 - USART1：PA9/PA10。USART2：PD5/PD6。UART4：PC10/PC11。
@@ -121,7 +142,7 @@
 
 ## 网络出口验证与待办（已记录，暂不做）
 
-- net_probe 命令（board/ports/net_probe/）：net_probe <网卡名> [主机] [端口]，临时把指定网卡设为默认网卡，解析域名并创建 TCP socket，立刻恢复默认网卡，再打印 socket 所在网卡并尝试 connect。
+- net_probe 命令（applications/net/net_probe/，原在 board/ports）：net_probe <网卡名> [主机] [端口]，临时把指定网卡设为默认网卡，解析域名并创建 TCP socket，立刻恢复默认网卡，再打印 socket 所在网卡并尝试 connect。
 - 已验证 ec800：域名经 4G 的 DNS 解析，默认网卡恢复为 e0 后 socket 仍留在 ec800 上，connect 成功。
 - 已验证 e0：设静态 IP 后连接电脑上监听的端口成功。
 - 结论：默认网卡固定为 e0，只在创建连接的瞬间临时切换，socket 会记住所属网卡，之后的 connect、收发不再看默认网卡。DNS 解析和 socket 创建都跟默认网卡走，所以切换期间要用互斥锁保护。
