@@ -3,7 +3,7 @@ from building import *
 cwd = GetCurrentDir()
 # base 只放不依赖具体硬件和系统的逻辑：DI/DO/脉冲/DO 掉电保持/指示灯、模拟量输入。
 # 碰引脚和芯片的驱动都在 board/ports 下
-src = ['io.c', 'pulse.c', 'do_store.c', 'indicator.c', 'io_test.c', 'ai.c', 'ai_test.c', 'serial_port.c']
+src = ['io.c', 'pulse.c', 'do_store.c', 'indicator.c', 'io_test.c', 'ai.c', 'ai_test.c', 'serial_port.c', 'serial_test.c']
 CPPPATH = [cwd]
 
 group = DefineGroup('base', src, depend = [''], CPPPATH = CPPPATH)

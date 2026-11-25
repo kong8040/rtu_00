@@ -5,7 +5,7 @@ objs = []
 cwd  = GetCurrentDir()
 
 # add general drivers
-src = []
+src = ['board_uart.c']
 path =  [cwd]
 
 if GetDepend(['BSP_USING_FAL']):

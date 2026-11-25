@@ -1,296 +1,155 @@
-
-
-#include <stdio.h>
-#include <stdlib.h>
-
-#include <rtthread.h>
-#include <rtdevice.h>
+#include <stdint.h>
+#include <string.h>
 
 #include "sys/log.h"
 #include "sys/delay_m.h"
 #include "sys/event.h"
+#include "common/common.h"
 #include "config/config.h"
-#include "misc.h"
+#include "base/indicator.h"
+#include "board_uart.h"
 #include "serial_port.h"
 
-//#define DEBUG_SERIAL_PORT
-#define MAX_HW_SERIAL_NUM   3
-rt_device_t serial_ob[MAX_HW_SERIAL_NUM];
-serial_port_mng_t serial_port_mng[MAX_HW_SERIAL_NUM];
+/* 板级端口数必须等于业务口数加一个上位机口 */
+typedef char serial_port_count_check[(BOARD_UART_COUNT == SERIAL_PORT_TOTAL) ? 1 : -1];
 
-static int serial_port_10byte_time(uint32_t baud_rate)
+#define SERIAL_BIZ_DRV_RXBUF    512     /* 驱动接收缓冲 */
+#define SERIAL_CFG_DRV_RXBUF    1536
+#define SERIAL_CFG_BAUD         115200  /* 上位机口固定参数 8N1 */
+
+serial_port_mng_t serial_port_mng[SERIAL_PORT_TOTAL];
+
+static uint8_t biz_recv_buf[MAX_SERIAL_PORT_NUM][SERIAL_BIZ_RECV_SIZE];
+static uint8_t biz_send_buf[MAX_SERIAL_PORT_NUM][SERIAL_BIZ_SEND_SIZE];
+static uint8_t cfg_recv_buf[SERIAL_CFG_RECV_SIZE];
+static uint32_t port_baud[SERIAL_PORT_TOTAL];
+
+/* 帧间隔：约 3.5 个字符时间（每字符按 11 位），向上取整，下限 2ms */
+static uint32_t frame_gap_ms(uint32_t baud)
 {
-    int polling_time;
-    switch (baud_rate)
-    {
-    case 300:
-        polling_time = 320;
-        break;
-    case 600:
-        polling_time = 160;
-        break;
-    case 1200:
-        polling_time = 80;
-        break;
-    case 1800:
-        polling_time = 60;
-        break;
-    case 2400:
-        polling_time = 40;
-        break;
-    case 4800:
-        polling_time = 20;
-        break;
-    case 9600:
-        polling_time = 10;
-        break;
-    case 19200:
-        polling_time = 5;
-        break;
-    case 38400:
-        polling_time = 3;
-        break;
-    case 57600:
-        polling_time = 2;
-        break;
-    case 115200:
-        polling_time = 1;
-        break;
-    case 230400:
-        polling_time = 1;
-        break;
-    case 460800:
-    case 921600:
-        polling_time = 1;
-        break;
-    default:
-        polling_time = 10;
-        break;
-    }
-    return polling_time;
+    uint32_t t;
+
+    if(baud == 0) baud = 9600;
+    t = (38500 + baud - 1) / baud;
+    return t < 2 ? 2 : t;
 }
-static rt_err_t rx_indicate(rt_device_t dev, rt_size_t size)
+
+/* 收到数据的通知，在驱动上下文调用，只发事件 */
+static void rx_notify(int id)
 {
-    uint8_t cnt;
-    for(cnt = 0; cnt < MAX_HW_SERIAL_NUM; cnt++)
+    send_event(SERIAL_RECV_EVENT_0 + id);
+}
+
+int serial_port_is_ready(uint8_t id)
+{
+    return id < SERIAL_PORT_TOTAL && serial_port_mng[id].ready;
+}
+
+int serial_port_recv(uint8_t id)
+{
+    serial_port_mng_t *m;
+    uint8_t scratch[16];
+    uint32_t gap;
+    uint16_t len = 0, space;
+    int n, overflow = 0;
+
+    if(!serial_port_is_ready(id)) return -1;
+    m = &serial_port_mng[id];
+    gap = frame_gap_ms(port_baud[id]);
+
+    indicator_serial(1);
+    for(;;)
     {
-        if(dev == serial_ob[cnt])
+        space = (uint16_t)(m->recv_size - len);
+        if(space > 0)
         {
-            break;
+            n = board_uart_read(id, m->recv_buf + len, space);
+            if(n > 0) len = (uint16_t)(len + n);
         }
+        else
+        {
+            /* 缓冲已满，把后面的数据读走丢掉，避免写穿 */
+            n = board_uart_read(id, scratch, sizeof(scratch));
+            if(n > 0) overflow = 1;
+        }
+        if(n <= 0) break;
+        delay_ms(gap);
     }
-    if(cnt == MAX_HW_SERIAL_NUM) return RT_ERROR;
-    
-	send_event(SERIAL_RECV_EVENT_0 + cnt);
-    return RT_EOK;
+    indicator_serial(0);
+
+    if(overflow)
+    {
+        m->recv_len = 0;
+        m->drop_cnt++;
+        LOG(ERR, "serial:%d recv frame exceeds %d bytes, dropped\n", id, m->recv_size);
+        return -2;
+    }
+    m->recv_len = len;
+    return len;
 }
-int serial_port_recv(uint8_t cnt)
+
+int serial_port_send(uint8_t id, const uint8_t *buf, uint16_t len)
 {
-	uint16_t recv_len, len = 0;
-	open_serial_port_led();
-	do
-	{
-		recv_len = rt_device_read(serial_ob[cnt], 0, serial_port_mng[cnt].recv_buf + len, 2048);
-		if(recv_len <= 0) break;
-		if(cnt == option.serial_num)
-			delay_ms(100);
-		else
-		{
-			delay_ms(10 * serial_port_10byte_time(serial_port_cfg[cnt].baud_rate));
-		}
-		len += recv_len;
-	}while(recv_len > 0);
-	
-	serial_port_mng[cnt].recv_len = len;
-#ifdef DEBUG_SERIAL_PORT
-	printf("serial:%d recv len : %d :", cnt, len);
-	for (uint16_t i = 0; i < len; i++)
-	{
-		printf("%02x ", serial_port_mng[cnt].recv_buf[i]);
-	}
-	printf("\n");
-#endif
-	close_serial_port_led();
-	return len;
-}
-int serial_port_send(uint8_t cnt, uint8_t *buf, uint16_t len)
-{
-    if (buf == NULL)
+    if(buf == NULL)
     {
         LOG(ERR, "input parameter is null\n");
         return -1;
     }
-//    #ifdef DEBUG_SERIAL_PORT
-//        for (uint16_t i = 0; i < len; i++)
-//        {
-//            printf("%02x ", buf[i]);
-//        }
-//        printf("\n");
-//    #endif
-    
-    rt_device_write(serial_ob[cnt], 0, buf, (rt_size_t)len);
-    return 0;
+    if(!serial_port_is_ready(id)) return -1;
+    return board_uart_write(id, buf, len);
 }
-static int do_init_serial_port(uint8_t cnt)
+
+int init_serial_port(void)
 {
-    rt_uint32_t speed;
-    rt_uint32_t data_bits;
-    rt_uint32_t stop_bis;
-    rt_uint32_t parity;
+    serial_port_mng_t *m;
+    int i, ret, ready = 0;
+    int biz_num = option.serial_num;
 
-    if (cnt > MAX_HW_SERIAL_NUM)
-    {
-        LOG(ERR, "cnt:%d exceed the maximum:%d\n", cnt, MAX_HW_SERIAL_NUM);
-        return -1;
-    }
+    board_uart_set_rx_cb(rx_notify);
+    memset(serial_port_mng, 0, sizeof(serial_port_mng));
+    if(biz_num > MAX_SERIAL_PORT_NUM) biz_num = MAX_SERIAL_PORT_NUM;
 
-    char serial_name[32];
-    if(cnt == option.serial_num)
-        sprintf(serial_name, "uart5");
-    else if(cnt == 0)
-        sprintf(serial_name, "uart2");
-
-    serial_ob[cnt] = rt_device_find(serial_name);
-    if(! serial_ob[cnt])
+    for(i = 0; i < biz_num; i++)
     {
-        LOG(ERR, "find %s failed\n", serial_name);
-        return -1;
-    }
-
-    switch (serial_port_cfg[cnt].baud_rate)
-    {
-    case 2400:
-        speed = BAUD_RATE_2400;
-        break;
-    case 4800:
-        speed = BAUD_RATE_4800;
-        break;
-    case 9600:
-        speed = BAUD_RATE_9600;
-        break;
-    case 19200:
-        speed = BAUD_RATE_19200;
-        break;
-    case 38400:
-        speed = BAUD_RATE_38400;
-        break;
-    case 57600:
-        speed = BAUD_RATE_57600;
-        break;
-    case 115200:
-        speed = BAUD_RATE_115200;
-        break;
-    case 230400:
-        speed = BAUD_RATE_230400;
-        break;
-    case 460800:
-        speed = BAUD_RATE_460800;
-        break;
-    case 921600:
-        speed = BAUD_RATE_921600;
-        break;
-    default:
-        speed = BAUD_RATE_9600;
-        break;
-    }
-    switch (serial_port_cfg[cnt].data_bits)
-    {
-    case 5:
-        data_bits = DATA_BITS_5;
-        break;
-    case 6:
-        data_bits = DATA_BITS_6;
-        break;
-    case 7:
-        data_bits = DATA_BITS_7;
-        break;
-    case 8:
-        data_bits = DATA_BITS_8;
-        break;
-    case 9:
-        data_bits = DATA_BITS_9;
-        break;
-    default:
-        data_bits = DATA_BITS_8;
-        break;
-    }
-    switch (serial_port_cfg[cnt].stop_bits)
-    {
-    case 1:
-        stop_bis = STOP_BITS_1;
-        break;
-    case 2:
-        stop_bis = STOP_BITS_2;
-        break;
-    default:
-        stop_bis = STOP_BITS_1;
-        break;
-    }
-    switch (serial_port_cfg[cnt].parity)
-    {
-    case NONE_VERIFY:
-        parity = PARITY_NONE;
-        break;
-    case ODD:
-        parity = PARITY_ODD;
-        break;
-    case EVEN:
-        parity = PARITY_EVEN;
-        break;
-    default:
-        parity = PARITY_NONE;
-        break;
-    }
-    struct serial_configure config = RT_SERIAL_CONFIG_DEFAULT;
-    config.baud_rate = speed;
-    config.data_bits = data_bits;
-    config.stop_bits = stop_bis;
-	if(cnt == option.serial_num)
-		config.rx_bufsz = 2096;
-	else 
-		config.rx_bufsz = 512;
-	config.tx_bufsz = 64;
-    config.parity = parity;
-    rt_device_control(serial_ob[cnt], RT_DEVICE_CTRL_CONFIG, &config);
-	rt_device_open(serial_ob[cnt], RT_DEVICE_FLAG_RX_NON_BLOCKING | RT_DEVICE_FLAG_TX_BLOCKING);
-	rt_device_set_rx_indicate(serial_ob[cnt], rx_indicate);
-
-    return 0;
-}
-void init_serial_port()
-{
-    for(int i = 0; i <= option.serial_num; i++)
-    {
-        if(i == option.serial_num)
+        m = &serial_port_mng[i];
+        m->recv_buf = biz_recv_buf[i];
+        m->send_buf = biz_send_buf[i];
+        m->recv_size = SERIAL_BIZ_RECV_SIZE;
+        m->send_size = SERIAL_BIZ_SEND_SIZE;
+        port_baud[i] = serial_port_cfg[i].baud_rate;
+        ret = board_uart_open(i, serial_port_cfg[i].baud_rate, serial_port_cfg[i].data_bits,
+                              serial_port_cfg[i].stop_bits, serial_port_cfg[i].parity,
+                              SERIAL_BIZ_DRV_RXBUF);
+        if(ret == BOARD_UART_OK)
         {
-            //config tool serial port
-            serial_port_cfg[i].baud_rate = 230400;
-            serial_port_cfg[i].data_bits = 8;
-            serial_port_cfg[i].stop_bits = 1;
-            serial_port_cfg[i].parity = NONE_VERIFY;
-            serial_port_mng[i].recv_buf = malloc(2096);
+            m->ready = 1;
+            ready++;
         }
         else
         {
-			serial_port_mng[i].send_buf = malloc(256);
-            serial_port_mng[i].recv_buf = malloc(256);      
+            LOG(ERR, "serial:%d open failed:%d, skipped\n", i, ret);
         }
-        do_init_serial_port(i);
     }
-}
-void deinit_serial_port()
-{
-    for(int i = 0; i <= option.serial_num; i++)
+
+#if !CFG_PORT_SHARE_CONSOLE
+    m = &serial_port_mng[SERIAL_PORT_CONFIG];
+    m->recv_buf = cfg_recv_buf;
+    m->recv_size = SERIAL_CFG_RECV_SIZE;
+    port_baud[SERIAL_PORT_CONFIG] = SERIAL_CFG_BAUD;
+    ret = board_uart_open(SERIAL_PORT_CONFIG, SERIAL_CFG_BAUD, 8, 1, BOARD_UART_PARITY_NONE,
+                          SERIAL_CFG_DRV_RXBUF);
+    if(ret == BOARD_UART_OK)
     {
-        if(serial_ob[i] != RT_NULL)
-            rt_device_close(serial_ob[i]);
-        if(serial_port_mng[i].recv_buf != NULL)
-        {
-            free(serial_port_mng[i].recv_buf);
-        }
-        if(serial_port_mng[i].send_buf != NULL)
-        {
-            free(serial_port_mng[i].send_buf);
-        }
+        m->ready = 1;
+        ready++;
     }
+    else
+    {
+        LOG(ERR, "config port open failed:%d, skipped\n", ret);
+    }
+#else
+    (void)cfg_recv_buf;
+    (void)port_baud;
+#endif
+    return ready;
 }
