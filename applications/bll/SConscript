@@ -2,7 +2,7 @@ from building import *
 
 cwd = GetCurrentDir()
 # bll：业务逻辑层，把 base、protocol、config 串起来。
-# serial_port_bll.c 目前是 rtu_s 原样导入，依赖尚未迁移的 protocol/mb_slave，
+# serial_port_bll.c、udp_bll.c 目前是 rtu_s 原样导入，依赖尚未迁移的 protocol/mb_slave，
 # 并且 handle_config_tool 的签名已变，所以暂不参与编译，重写时再加入。
 src = []
 CPPPATH = [cwd]
