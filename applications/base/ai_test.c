@@ -8,17 +8,16 @@
 #include "board_ai.h"
 #include "config/config.h"
 #include "ai.h"
-#include "cs1237.h"
 
 /*
  * AI 的板上自测，命令：
  *   ai_test            换算和选通自测（选通完成后恢复到 0 通道）
- *   ai_test status     显示 CS1237 配置寄存器、模式和每一路的码值、已校准的值
+ *   ai_test status     显示 ADC 配置寄存器、模式和每一路的码值、已校准的值
  *   ai_test reg <n>    连续读 n 次配置寄存器，统计成功次数（默认 20）
  *   ai_test sel <ch>   暂停采集任务并选通一路，用万用表或 J-Link 看地址线
  *   ai_test release    恢复采集任务
  *   ai_scan            暂停采集任务，手动扫两遍 8 路，同一路两遍一致才说明读到的是这一路
- * 访问 CS1237 的命令都会先暂停采集任务，两边同时在同一组引脚上做位操作会互相打乱时序。
+ * 访问 ADC 的命令都会先暂停采集任务，两边同时在同一组引脚上做位操作会互相打乱时序。
  */
 static int check(const char *name, int ok)
 {
@@ -85,8 +84,8 @@ static int test_bounds(void)
                  read_analog(200, &v) == -1 && read_analog((uint8_t)ai_count(), &v) == -1 && read_analog(0, NULL) == -1) &
            check("ai_raw_code: channel out of range and NULL rejected",
                  ai_raw_code(200, &c) == -1 && ai_raw_code(0, NULL) == -1) &
-           check("cs1237: NULL arguments rejected",
-                 cs1237_read_reg(NULL) == -2 && cs1237_read_adc(NULL) == -2) &
+           check("board ai: NULL arguments rejected",
+                 board_ai_reg_read(NULL) == BOARD_AI_ERR_ARG && board_ai_read_now(NULL) == BOARD_AI_ERR_ARG && board_ai_sample(0, NULL) == BOARD_AI_ERR_ARG) &
            check("channel count never exceeds the board", ai_count() <= BOARD_AI_NUM);
 }
 
@@ -97,17 +96,17 @@ static void show_status(void)
     int32_t c;
     uint8_t reg = 0;
 
-    rt_kprintf("mode: %s, channels %d/%d (configured/board), cs1237 first ready %d ms, init %d ms\n",
+    rt_kprintf("mode: %s, channels %d/%d (configured/board), adc first ready %d ms, init %d ms\n",
                ai_cfg.mode == CURRENT_TYPE ? "current (mA)" : "voltage (V)", ai_count(), BOARD_AI_NUM,
-               cs1237_first_ready_ms(), cs1237_init_ms());
+               board_ai_first_ready_ms(), board_ai_init_ms());
     if(ai_hold(1) == 0)
     {
-        r = cs1237_read_reg(&reg);
+        r = board_ai_reg_read(&reg);
         ai_hold(0);
         if(r == 0)
-            rt_kprintf("cs1237 config register: 0x%02X (expect 0x40)\n", reg);
+            rt_kprintf("adc config register: 0x%02X (expect 0x40)\n", reg);
         else
-            rt_kprintf("cs1237 config register: read failed (%d)\n", r);
+            rt_kprintf("adc config register: read failed (%d)\n", r);
     }
     for(i = 0; i < ai_count(); i++)
     {
@@ -133,14 +132,14 @@ static int reg_probe(int n)
     }
     for(i = 0; i < n; i++)
     {
-        int r = cs1237_read_reg(&reg);
+        int r = board_ai_reg_read(&reg);
 
         if(r == 0 && reg == 0x40) ok++;
-        else if(r == -1) timeout++;
+        else if(r == BOARD_AI_ERR_TIMEOUT) timeout++;
         else bad++;
     }
     ai_hold(0);
-    rt_kprintf("cs1237 reg x%d: ok=%d timeout=%d other=%d\n", n, ok, timeout, bad);
+    rt_kprintf("adc reg x%d: ok=%d timeout=%d other=%d\n", n, ok, timeout, bad);
     return (ok == n) ? 0 : -1;
 }
 
@@ -166,7 +165,7 @@ static int ai_scan_once(int argc, char **argv)
 
             board_ai_select(ch);
             rt_thread_mdelay(settle);
-            r = cs1237_read_adc(&code);
+            r = board_ai_read_now(&code);
             rt_kprintf("  pass %d select %d (S2S1S0=%d%d%d)  read=%d code %8d\n", pass_no, ch,
                        (ch >> 2) & 1, (ch >> 1) & 1, ch & 1, r, (int)code);
         }
@@ -175,7 +174,7 @@ static int ai_scan_once(int argc, char **argv)
     ai_hold(0);
     return 0;
 }
-MSH_CMD_EXPORT_ALIAS(ai_scan_once, ai_scan, select each channel and read the cs1237: ai_scan [settle_ms]);
+MSH_CMD_EXPORT_ALIAS(ai_scan_once, ai_scan, select each channel and read the adc: ai_scan [settle_ms]);
 
 int ai_test(int argc, char **argv)
 {

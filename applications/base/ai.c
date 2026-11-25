@@ -6,13 +6,12 @@
 #include "sys/delay_m.h"
 #include "sys/task.h"
 #include "config/config.h"
-#include "cs1237.h"
 #include "ai.h"
 
-#define AI_SETTLE_MS        500         /* 选通后等待稳定。板上实测满量程到零的台阶约 300~400 ms 才稳定，不能缩短 */
+#define AI_HOLD_TIMEOUT_MS  1500        /* 暂停采集任务时最多等多久 */
 #define AI_TASK_STACK       1536
 #define AI_TASK_PRIORITY    10
-#define ADC_FULL_SCALE      8388607.0f  /* 24 位有符号的满量程码值 */
+#define ADC_FULL_SCALE      ((float)BOARD_AI_FULL_SCALE)
 #define VOLTAGE_RANGE_V     10.0f
 #define CURRENT_RANGE_MA    40.16f      /* 10 V / 249 Ω */
 
@@ -68,9 +67,8 @@ static void ai_task(void *arg)
             }
             hold_ack = 0;
 
-            board_ai_select(i);
-            delay_ms(AI_SETTLE_MS);
-            if(cs1237_read_adc(&code) != 0 || ai_convert(code, ai_cfg.mode, &v) != 0)
+            /* 选通、等稳定、读一次都在板级层，这一步约 500 ms */
+            if(board_ai_sample(i, &code) != BOARD_AI_OK || ai_convert(code, ai_cfg.mode, &v) != 0)
             {
                 /* 超时没有等到转换完成：保留上一次的值，这一路标成无效 */
                 ai_valid[i] = 0;
@@ -101,12 +99,11 @@ int init_ai(void)
         return 0;
     }
 
-    /* 写配置并读回比较，芯片不在位或配置没写进去就不启动采集，
-     * 否则每一路都要空等一遍超时 */
-    ret = cs1237_init(REF_OUT_OFF, PGA_1, ADC_CH, SP_10HZ);
-    if(ret != 0)
+    /* ADC 在位且配置读回一致才启动采集，否则每一路都要空等一遍超时 */
+    ret = board_ai_init();
+    if(ret != BOARD_AI_OK)
     {
-        LOG(ERR, "cs1237 init failed (%d), AI disabled\n", ret);
+        LOG(ERR, "board ai init failed (%d), AI disabled\n", ret);
         return -1;
     }
     ret = task_create("ai", ai_task, NULL, AI_TASK_STACK, AI_TASK_PRIORITY);
@@ -159,8 +156,8 @@ int ai_hold(int on)
     {
         return 0;
     }
-    /* 任务最多还要完成手上这一路（等待稳定 500 ms 加读取） */
-    while(!hold_ack && waited < AI_SETTLE_MS * 3)
+    /* 任务最多还要完成手上这一路，板级层采一路约 500 ms，留足余量 */
+    while(!hold_ack && waited < AI_HOLD_TIMEOUT_MS)
     {
         delay_ms(10);
         waited += 10;
