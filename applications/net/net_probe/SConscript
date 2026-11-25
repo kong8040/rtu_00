@@ -7,6 +7,6 @@ path = [cwd]
 if GetDepend(['RT_USING_SAL']):
     src += Glob('net_probe.c')
 
-group = DefineGroup('Drivers', src, depend = [''], CPPPATH = path)
+group = DefineGroup('net', src, depend = [''], CPPPATH = path)
 
 Return('group')

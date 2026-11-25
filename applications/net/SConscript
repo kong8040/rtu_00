@@ -1,0 +1,13 @@
+from building import *
+import os
+
+# 网络相关的应用层代码：MQTT 传输层、网络出口验证工具。
+# 它们建立在 socket 之上，不直接碰硬件，网卡驱动（以太网、4G）在 board 下
+cwd = GetCurrentDir()
+group = []
+
+for item in os.listdir(cwd):
+    if os.path.isfile(os.path.join(cwd, item, 'SConscript')):
+        group = group + SConscript(os.path.join(item, 'SConscript'))
+
+Return('group')
