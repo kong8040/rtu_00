@@ -9,6 +9,7 @@
 #include "sys/log.h"
 #include "sys/delay_m.h"
 #include "sys/task.h"
+#include "base/soft_wdg.h"
 #include "tcp_server.h"
 
 /* 不用非阻塞：板上 ioctlsocket 的 FIONBIO、F_SETFL 都返回 ENOSYS（errno 45）。
@@ -32,6 +33,8 @@ typedef struct
 
 static tcp_server_cfg_t cfg;
 static int started;
+/* 软件看门狗的 id，任务建好后才注册，注册前上报会被忽略 */
+static volatile int wdg_id = -1;
 static conn_t conns[TCP_SERVER_MAX_CONN];
 /* 缓冲是静态的，只有服务任务使用 */
 static uint8_t rx_buf[TCP_SERVER_MAX_CONN][TCP_SERVER_BUF_SIZE];
@@ -229,6 +232,7 @@ static void tcp_server_task(void *arg)
     (void)arg;
     while(1)
     {
+        soft_wdg_report(wdg_id);
         if(listen_sock < 0)
         {
             listen_sock = open_listen(cfg.port);
@@ -278,5 +282,10 @@ int tcp_server_start(const tcp_server_cfg_t *c)
         return -3;
     }
     started = 1;
+    wdg_id = soft_wdg_register("tcp_srv");
+    if(wdg_id < 0)
+    {
+        LOG(ERR, "tcp server task register soft wdg failed\n");
+    }
     return 0;
 }

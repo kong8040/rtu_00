@@ -8,6 +8,7 @@
 #include "config/config_tool.h"
 #include "net/net_if.h"
 #include "net/udp/udp_m.h"
+#include "base/soft_wdg.h"
 #include "udp_bll.h"
 
 #define UDP_TASK_STACK      2048
@@ -44,6 +45,9 @@ static int handle_packet(int sock, int len, const udp_m_peer_t *peer)
     return 0;
 }
 
+/* 软件看门狗的 id，任务建好后才注册，注册前上报会被忽略 */
+static volatile int wdg_id = -1;
+
 static void udp_task(void *arg)
 {
     int sock = -1;
@@ -53,6 +57,8 @@ static void udp_task(void *arg)
     {
         udp_m_peer_t peer;
         int len;
+
+        soft_wdg_report(wdg_id);
 
         if(sock < 0)
         {
@@ -87,5 +93,16 @@ static void udp_task(void *arg)
 
 int init_udp_bll(void)
 {
-    return task_create("udp", udp_task, NULL, UDP_TASK_STACK, UDP_TASK_PRIORITY);
+    int ret;
+
+    ret = task_create("udp", udp_task, NULL, UDP_TASK_STACK, UDP_TASK_PRIORITY);
+    if(ret == 0)
+    {
+        wdg_id = soft_wdg_register("udp");
+        if(wdg_id < 0)
+        {
+            LOG(ERR, "udp task register soft wdg failed\n");
+        }
+    }
+    return ret;
 }

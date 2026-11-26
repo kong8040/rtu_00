@@ -10,6 +10,7 @@
 #include "config/config.h"
 #include "config/config_tool.h"
 #include "base/serial_port.h"
+#include "base/soft_wdg.h"
 #include "protocol/modbus/mb_frame.h"
 #include "mb_slave_bll.h"
 #include "serial_port_bll.h"
@@ -26,6 +27,8 @@ static uint8_t cfg_tx_buf[CFG_TOOL_MAX_REPLY + 16];
 static uint8_t mb_tx_buf[MB_RTU_MAX_FRAME];
 static uint8_t port_active[SERIAL_PORT_TOTAL];
 static const mb_slave_ops_t *slave_ops;
+/* 软件看门狗的 id，任务建好后才注册，注册前上报会被忽略 */
+static volatile int wdg_id = -1;
 
 /* 处理配置口的一帧，返回 1 表示需要在发完应答后复位 */
 static int handle_config_frame(serial_port_mng_t *m)
@@ -73,6 +76,7 @@ static void serial_task(void *arg)
     (void)arg;
     while(1)
     {
+        soft_wdg_report(wdg_id);
         for(id = 0; id < SERIAL_PORT_TOTAL; id++)
         {
             if(!port_active[id])
@@ -109,6 +113,7 @@ int init_serial_port_bll(void)
 {
     uint8_t id;
     int active = 0;
+    int ret;
 
     if(init_serial_port() <= 0)
     {
@@ -148,5 +153,14 @@ int init_serial_port_bll(void)
     {
         return 0;
     }
-    return task_create("serial", serial_task, NULL, SERIAL_TASK_STACK, SERIAL_TASK_PRIORITY);
+    ret = task_create("serial", serial_task, NULL, SERIAL_TASK_STACK, SERIAL_TASK_PRIORITY);
+    if(ret == 0)
+    {
+        wdg_id = soft_wdg_register("serial");
+        if(wdg_id < 0)
+        {
+            LOG(ERR, "serial task register soft wdg failed\n");
+        }
+    }
+    return ret;
 }

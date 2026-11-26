@@ -9,7 +9,7 @@
 #include "bll/udp_bll.h"
 #include "bll/tcp_server_bll.h"
 #include "bll/serial_port_bll.h"
-#include "board_gpio.h"
+#include "bll/idle_bll.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
 char version[20] = "v1.00";
@@ -76,12 +76,19 @@ int main(void)
         LOG(ERR, "init_serial_port_bll failed (%d)\n", ret);
     }
 
-    /* 其它模块（空闲任务、MQTT 等）随后分批迁移，在这里按顺序加入 */
+    /* 空闲任务：软件看门狗检查、喂硬件狗、运行灯、按键、定时重启。
+     * 必须放在所有要上报的任务之后创建，它启动时会停掉开机时的定时喂狗 */
+    ret = init_idle_bll();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_idle_bll failed (%d)\n", ret);
+    }
+
+    /* 其它模块（MQTT 等）随后分批迁移，在这里按顺序加入 */
 
     while(1)
     {
-        board_led_toggle(0);
-        delay_ms(500);
+        delay_ms(1000);
     }
     return 0;
 }
