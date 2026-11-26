@@ -236,6 +236,18 @@ rtu_s 的 data_pool 是扁平的「字符串 key → data_t 指针」hashmap，k
 - 未验证：数值准确度（没有标准信号源，也不知道这块板贴的是电流型还是电压型前端）、拔掉 CS1237 时 init 是否报错、通道号与接线端子的对应。ai_test 里的 sel/release、reg、ai_scan 是诊断命令。
 - 已决定暂不做：硬件通道数的运行时配置（BOARD_*_NUM 是硬件能力上限，不是默认值；option_default 的 8/4/8 仍是魔数，以后改为取硬件能力，并把 option 和硬件能力加进上位机协议）。
 
+## UDP 配置通道和 e0 网络参数（已完成，已上板和上位机联调）
+
+- `applications/net/net_if.c`：开机把 `network_cfg` 应用到 e0（rtu_s 里这是 base/eth.c 的 init_eth，没有迁移，所以之前上位机改的 IP 重启后不会生效）。DHCP 或"关 DHCP 加静态 IP、掩码、网关、DNS"；四项地址先全部解析，任何一项不合法都不改 e0。`net_if_get_ip` 给广播应答用。用 netdev 自带的地址函数（`netdev_ip4addr_aton/ntoa_r`），`ip_addr_t` 来自 `netdev_ipaddr.h`，不是 lwIP 的，不要再包含 `lwip/ip4_addr.h`，会重复定义。
+- `applications/net/udp/udp_m.c`：UDP 封装，绑定 INADDR_ANY 并打开广播。函数必须叫 `udp_m_*`，`udp_send`、`udp_recv` 会和 lwIP 的 `udp.o` 链接冲突。业务层只拿到句柄和对端地址。
+- `applications/bll/udp_bll.c`：监听 2025 端口，一包一应答。静态缓冲，socket 出错关闭重开并等 2 秒；RESTART、RESTORE_DEFAULT 执行成功（应答 STATUS 为 0）才复位，发完应答等 200ms 后通过 sys_reset 复位。
+- 旧代码的问题：用 uint16_t 接 handle_config_tool 的返回值，负数变成 65535 会把内存发到网络上；发完立刻复位；recvfrom 出错空转；每包 malloc 不判空；socket 只绑开机时 e0 的 IP。
+- 决定：绑 INADDR_ANY；恢复默认后设备复位（上位机恢复默认后不再自动重读，提示设备正在重启）；调试期板子 IP 设为 192.168.1.30（默认配置仍是 192.168.1.100，调试 IP 靠上位机协议写进 Flash）。
+- 验证：e0 为 `DHCP_DISABLE`、静态 192.168.1.100；用上位机真实的 `NetComm.BroadCast` 和 `ConfigLink` 经以太网走完整流程 17 项通过（广播搜索、连接、版本检查、分块读、错误请求回错误应答、CRC 错无应答、校时、改 IP 复位后回到新地址、恢复默认后自动复位回默认 IP）；500 次单播和 20 次广播全部应答，堆不变。
+- 电脑有以太网口和无线网卡同在 192.168.1.x 时，路由度量相同，发往板子的包可能从无线出去。测试时用以太网地址作源地址（ping -S；`ConfigLink.OpenNet` 增加了可选的本机地址参数）。
+- 直连电脑、没有 DHCP 服务器时，打开 DHCP 的板子没有 IP，所以现场默认配置用静态 IP。
+- 未验证：上位机 WPF 界面本身（没有人点按钮）、串口配置通道、4G 方向不会收到配置包（运营商一般不给入站连接，没有实测）。
+
 ## 待核实
 
 - 已确认：MCU 侧 32.768kHz 晶振已焊接，片内 RTC 用 LSE 走时正常（2026-11-24 板上验证）。
