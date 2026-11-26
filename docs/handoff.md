@@ -113,7 +113,7 @@
 
 1. **UART2 接线后补 Modbus RTU 上板测试**（串口业务线程已提交 7331067；UART2 跑 RTU 从站，站号取 `mb_serial_cfg[].slave.addr`；超长帧丢弃一并测）。
 2. **按键切换配置口/控制台**（空闲任务已提交 f88aee3，按键扫描和运行灯都在 `bll/idle_bll.c`）：方案见第 5 节第 4 条。**需要用户确认后才做**：会新增 RT-Thread 控制台设备调用（把 `rt_console` 和 shell 的输入输出切到空设备），建议收进 `sys/` 的新封装，业务层不出现 RT-Thread。另有一项待人手验证：长按 5 秒恢复默认（会写 Flash、清掉调试 IP 192.168.1.30）。
-3. **上云**（`iot_cloud/` + `bll/mqtt_bll.c`）：`iot_cloud/mqtt.c` 按 coreMQTT 重写；`things_cloud` 用 `pool_foreach` 按设备上传，120 秒过期；实现网络出口策略。
+3. **上云已完成（923d8b2、934f26e）**：`net/mqtt/mqtt_client`、`iot_cloud/things_cloud`、`bll/mqtt_bll`，周期上传和变化上传，DO 下行，断线退避重连，只用本机 broker 板上验证（见 fix-log 第 16 节）。**未做**：数据池上传（`pool_foreach`，等主站采集迁移后接入）、Modbus 主站点位下行（用 `things_set_ext_handler` 扩展点）、网络出口策略；AI 键名按大写 `AI0` 处理，待用户确认；真实云平台、4G、网线拔掉时 connect 的阻塞时间未验证。按键切换控制台和配置口：用户决定放后面，暂不做。
 4. **最后：Modbus 主站采集**（`protocol/`：frame、reg_type、convert_data、link、protocol_poll、handle_write、mb_rtu_master、mb_tcp_master；`proto_data` 改用 data_pool，去掉 ch_key，修 `storage_proto_data` 的字符串越界）**和条件控制**（`bll/condition_control.c`）。
 5. **Bootloader**：boot 64KB、app 从 0x08010000 开始、升级镜像存 download 分区；上位机串口分支补 DateSend、块改 1024 字节并加应答重发；配置 A/B 双份（`cfg_header_t.seq` 已预留）。
 6. 遗留：硬件看门狗上线前恢复 WDI 物理连接；开发期可物理断开。
