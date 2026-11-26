@@ -7,6 +7,7 @@
 #include "base/ai.h"
 #include "net/net_if.h"
 #include "bll/udp_bll.h"
+#include "bll/tcp_server_bll.h"
 #include "board_gpio.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
@@ -58,6 +59,13 @@ int main(void)
     if(ret != 0)
     {
         LOG(ERR, "init_udp_bll failed (%d)\n", ret);
+    }
+
+    /* Modbus TCP 从站：要在 init_io、init_ai 之后，数据源要用硬件通道数 */
+    ret = init_tcp_server_bll();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_tcp_server_bll failed (%d)\n", ret);
     }
 
     /* 其它模块（串口、协议、网络、MQTT 等）随后分批迁移，在这里按顺序加入 */

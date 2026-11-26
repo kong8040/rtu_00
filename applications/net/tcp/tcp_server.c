@@ -3,6 +3,7 @@
 
 #include <sys/socket.h>
 #include <sys/errno.h>
+#include <sys/time.h>
 #include <netdb.h>
 
 #include "sys/log.h"
@@ -10,14 +11,14 @@
 #include "sys/task.h"
 #include "tcp_server.h"
 
-/* lwip 的 FIONBIO，sal 的头文件没有带出来时用这个值（_IOW('f', 126, unsigned long)） */
-#ifndef FIONBIO
-#define FIONBIO             0x8004667e
-#endif
+/* 不用非阻塞：板上 ioctlsocket 的 FIONBIO、F_SETFL 都返回 ENOSYS（errno 45）。
+ * 改用 SO_RCVTIMEO 做超时轮询，accept 和 recv 超时后返回 EAGAIN，udp_m 已在板上验证这个办法 */
 
 #define TCP_TASK_STACK      2048
 #define TCP_TASK_PRIORITY   11
-#define POLL_IDLE_MS        10      /* 没有数据时的轮询间隔 */
+#define POLL_IDLE_MS        1       /* 每轮之间的间隔，等待主要花在下面的接收超时上 */
+#define LISTEN_TIMEOUT_MS   5       /* accept 的等待时间 */
+#define CONN_TIMEOUT_MS     2       /* 每个连接 recv 的等待时间，3 个连接都空闲时一轮约 11ms */
 #define POLL_BUSY_MS        1       /* 刚处理过数据，尽快再看一遍 */
 #define RETRY_DELAY_MS      2000    /* 监听失败后重试的间隔 */
 #define SEND_RETRY_MAX      100     /* 发送缓冲满时最多等 100 x 2ms */
@@ -41,11 +42,16 @@ static int is_again(void)
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EINTR;
 }
 
-static void set_nonblock(int sock)
+static void set_poll_timeout(int sock, int ms)
 {
-    int on = 1;
+    struct timeval tv;
 
-    ioctlsocket(sock, FIONBIO, &on);
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    if(setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
+    {
+        LOG(ERR, "set recv timeout failed, errno %d\n", errno);
+    }
 }
 
 static int open_listen(uint16_t port)
@@ -77,7 +83,7 @@ static int open_listen(uint16_t port)
         closesocket(sock);
         return -1;
     }
-    set_nonblock(sock);
+    set_poll_timeout(sock, LISTEN_TIMEOUT_MS);
     return sock;
 }
 
@@ -89,7 +95,7 @@ static void conn_options(int sock)
     int keep_interval = 3;
     int keep_count = 2;
 
-    set_nonblock(sock);
+    set_poll_timeout(sock, CONN_TIMEOUT_MS);
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
     setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &keep_alive, sizeof(keep_alive));
     setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &keep_idle, sizeof(keep_idle));
