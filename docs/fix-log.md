@@ -29,7 +29,7 @@
 | UDP 配置通道、e0 网络参数 | eab2ea8、ddf99ef | 已完成，上位机联调 |
 | Modbus 从站、TCP 服务 | 4d0e5d1（原样导入）、36f8b2a、cb60f01、f441172 | 已重写，Modbus TCP 板上验证通过；RTU 帧层只验证编译，待串口业务线程接入，见第 12 节 |
 | 串口业务线程 | 7331067 | 已完成，配置口板上验证；Modbus RTU 未上板，见 10.5 节 |
-| MQTT 上云 | 待补 | 已完成，本机 broker 板上验证；真实云平台、4G 未验证，见第 16 节 |
+| MQTT 上云 | 923d8b2 | 已完成，本机 broker 板上验证；真实云平台、4G 未验证，见第 16 节 |
 | 空闲任务、软件看门狗、按键、定时重启 | f88aee3 | 已完成，板上验证；长按 5 秒恢复默认未验证，见第 15 节 |
 
 ---
@@ -780,7 +780,7 @@
 
 ---
 
-## 16. MQTT 上云（net/mqtt 客户端、iot_cloud、mqtt_bll）（已修改，本机 broker 板上验证；真实云平台和 4G 未验证，提交号待补）
+## 16. MQTT 上云（net/mqtt 客户端、iot_cloud、mqtt_bll）（已修改，本机 broker 板上验证；真实云平台和 4G 未验证，提交 923d8b2）
 
 **问题（旧 `bll/mqtt_bll.c`、`iot_cloud/mqtt.c`、`things_cloud.c`、`pack.c`）**
 
