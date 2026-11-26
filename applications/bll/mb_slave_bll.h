@@ -2,7 +2,23 @@
 #ifndef _MB_SLAVE_BLL_H_
 #define _MB_SLAVE_BLL_H_
 
-void init_mb_slave_bll();
-void deinit_mb_slave_bll();
+#include "protocol/modbus/mb_slave.h"
+
+/*
+ * Modbus 从站的数据源：把线圈、离散输入、输入寄存器接到 DO、DI、AI 和脉冲计数上。
+ * 读请求直接取最新值，写线圈直接驱动 DO，没有中间的数据副本，也没有同步线程。
+ *
+ * 寄存器布局（地址从 0 开始）：
+ *   线圈 0~31 = DO；离散输入 0~31 = DI。超出硬件通道数的 DI、DO 读 0，写 DO 回非法数据地址。
+ *   输入寄存器每路 2 个，合成一个 32 位值，高字在前：
+ *     0~63    AI 通道 0~31，32 位有符号，单位 x1000（mA 或 V）
+ *     64~127  温度通道 0~31，32 位有符号，单位 x1000（暂无数据，读 0）
+ *     128~191 脉冲 0~31，32 位无符号
+ *   AI 通道最近一次采样失败时回异常码 0x04，不返回假数据。
+ *   保持寄存器没有数据。
+ *
+ * 返回的指针指向静态结构，在 init_io 之后调用，硬件通道数此时才确定。
+ */
+const mb_slave_ops_t *mb_slave_bll_ops(void);
 
 #endif

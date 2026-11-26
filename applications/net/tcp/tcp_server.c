@@ -1,198 +1,276 @@
 
-#include <stdio.h>
 #include <string.h>
-#include <stdlib.h>
-#include <errno.h>
 
-#include <rtthread.h>
 #include <sys/socket.h>
+#include <sys/errno.h>
 #include <netdb.h>
-#include <netdev.h>
 
 #include "sys/log.h"
 #include "sys/delay_m.h"
-#include "config/config.h"
-#include "base/tcp_server.h"
+#include "sys/task.h"
+#include "tcp_server.h"
 
-//#define DEBUG_TCP_SERVER
+/* lwip 的 FIONBIO，sal 的头文件没有带出来时用这个值（_IOW('f', 126, unsigned long)） */
+#ifndef FIONBIO
+#define FIONBIO             0x8004667e
+#endif
+
+#define TCP_TASK_STACK      2048
+#define TCP_TASK_PRIORITY   11
+#define POLL_IDLE_MS        10      /* 没有数据时的轮询间隔 */
+#define POLL_BUSY_MS        1       /* 刚处理过数据，尽快再看一遍 */
+#define RETRY_DELAY_MS      2000    /* 监听失败后重试的间隔 */
+#define SEND_RETRY_MAX      100     /* 发送缓冲满时最多等 100 x 2ms */
+#define SEND_RETRY_MS       2
 
 typedef struct
-{   
-    uint16_t listen_port;
-    int sock;
-}arg_t;
-
-int (*accept_tcp_server_callback)(int sock, uint16_t port);
-void (*into_tcp_server_callback)(tcp_server_mng_t *mng);
-void (*leave_tcp_server_callback)(tcp_server_mng_t *mng);
-void (*tcp_server_recv_callback)(tcp_server_mng_t *mng);
-
-void tcp_server_send(int sock, uint8_t *buf, uint16_t len)
 {
-    int ret = send(sock, buf, len, 0);
-    if (ret < 0)
-    {
-        LOG(ERR, "send failed, errno:%d\n",errno);
-    }
+    int sock;           /* -1 表示空闲 */
+    uint16_t len;       /* 接收缓冲里已有的字节数 */
+} conn_t;
+
+static tcp_server_cfg_t cfg;
+static int started;
+static conn_t conns[TCP_SERVER_MAX_CONN];
+/* 缓冲是静态的，只有服务任务使用 */
+static uint8_t rx_buf[TCP_SERVER_MAX_CONN][TCP_SERVER_BUF_SIZE];
+static uint8_t tx_buf[TCP_SERVER_BUF_SIZE];
+
+static int is_again(void)
+{
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EINTR;
 }
-void tcp_server_task(void *arg)
+
+static void set_nonblock(int sock)
 {
-    arg_t a = *(arg_t*)arg;
+    int on = 1;
 
-    tcp_server_mng_t mng;
-    mng.tid = rt_thread_self();
-    mng.listen_port = a.listen_port;
-    mng.sock = a.sock;
-	mng.send_buf = (uint8_t *)malloc(TCP_SERVER_BUF_SIZE);
-	mng.recv_buf = (uint8_t *)malloc(TCP_SERVER_BUF_SIZE);
-    int sock = mng.sock;
+    ioctlsocket(sock, FIONBIO, &on);
+}
 
-    into_tcp_server_callback(&mng);
+static int open_listen(uint16_t port)
+{
+    struct sockaddr_in addr;
+    int sock, on = 1;
 
-    int no_delay = 1;
-    if (setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay)) < 0)
+    sock = socket(AF_INET, SOCK_STREAM, 0);
+    if(sock < 0)
     {
-        LOG(ERR, "unable to set socket TCP_NODELAY\n");
+        LOG(ERR, "tcp socket failed, errno %d\n", errno);
+        return -1;
     }
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
 
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(port);
+    if(bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+    {
+        LOG(ERR, "tcp bind port %d failed, errno %d\n", port, errno);
+        closesocket(sock);
+        return -1;
+    }
+    if(listen(sock, 2) < 0)
+    {
+        LOG(ERR, "tcp listen port %d failed, errno %d\n", port, errno);
+        closesocket(sock);
+        return -1;
+    }
+    set_nonblock(sock);
+    return sock;
+}
+
+static void conn_options(int sock)
+{
+    int no_delay = 1;
     int keep_alive = 1;
     int keep_idle = 60;
     int keep_interval = 3;
     int keep_count = 2;
-    setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &keep_alive, sizeof(int));
-    setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &keep_idle, sizeof(int));
-    setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &keep_interval, sizeof(int));
-    setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &keep_count, sizeof(int));
-    
-    while (1)
+
+    set_nonblock(sock);
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
+    setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &keep_alive, sizeof(keep_alive));
+    setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &keep_idle, sizeof(keep_idle));
+    setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &keep_interval, sizeof(keep_interval));
+    setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &keep_count, sizeof(keep_count));
+}
+
+static void close_conn(int i)
+{
+    closesocket(conns[i].sock);
+    conns[i].sock = -1;
+    conns[i].len = 0;
+}
+
+/* 全部发完返回 0，对端出错返回 -1 */
+static int send_all(int sock, const uint8_t *buf, int len)
+{
+    int sent = 0, ret, retry = 0;
+
+    while(sent < len)
     {
-        int len = recv(sock, mng.recv_buf, TCP_SERVER_BUF_SIZE, 0);
-        if (len < 0)
+        ret = send(sock, buf + sent, len - sent, 0);
+        if(ret > 0)
         {
-            if (errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK)
-            {
-                continue;;
-            }
-            else 
-            {
-                goto tcp_server_exit;
-            }
+            sent += ret;
+            retry = 0;
         }
-        else if(len == 0)
+        else if(ret < 0 && is_again() && retry++ < SEND_RETRY_MAX)
         {
-            goto tcp_server_exit;
+            delay_ms(SEND_RETRY_MS);
+        }
+        else
+        {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* 收一次并处理缓冲里所有完整的帧。有数据或连接关闭返回 1，什么都没发生返回 0 */
+static int serve_conn(int i)
+{
+    conn_t *c = &conns[i];
+    uint8_t *buf = rx_buf[i];
+    int n, fl, rl;
+
+    n = recv(c->sock, buf + c->len, TCP_SERVER_BUF_SIZE - c->len, 0);
+    if(n == 0)
+    {
+        close_conn(i);
+        return 1;
+    }
+    if(n < 0)
+    {
+        if(is_again())
+        {
+            return 0;
+        }
+        LOG(INFO, "tcp conn %d closed, errno %d\n", i, errno);
+        close_conn(i);
+        return 1;
+    }
+    c->len += n;
+
+    while(c->len > 0)
+    {
+        fl = cfg.frame_len(buf, c->len);
+        if(fl < 0 || fl > TCP_SERVER_BUF_SIZE)
+        {
+            LOG(ERR, "tcp conn %d illegal frame, close\n", i);
+            close_conn(i);
+            return 1;
+        }
+        if(fl == 0)
+        {
+            /* 缓冲满了还凑不成一帧，只能是协议不对 */
+            if(c->len >= TCP_SERVER_BUF_SIZE)
+            {
+                LOG(ERR, "tcp conn %d frame too long, close\n", i);
+                close_conn(i);
+            }
+            break;
+        }
+        rl = cfg.handle(buf, (uint16_t)fl, tx_buf, sizeof(tx_buf));
+        if(rl > 0 && send_all(c->sock, tx_buf, rl) < 0)
+        {
+            LOG(INFO, "tcp conn %d send failed, close\n", i);
+            close_conn(i);
+            return 1;
+        }
+        c->len -= fl;
+        memmove(buf, buf + fl, c->len);
+    }
+    return 1;
+}
+
+static void accept_conn(int listen_sock)
+{
+    struct sockaddr_in from;
+    socklen_t from_len = sizeof(from);
+    int sock, i;
+
+    sock = accept(listen_sock, (struct sockaddr *)&from, &from_len);
+    if(sock < 0)
+    {
+        return;
+    }
+    for(i = 0; i < TCP_SERVER_MAX_CONN; i++)
+    {
+        if(conns[i].sock < 0)
+        {
+            break;
+        }
+    }
+    if(i >= TCP_SERVER_MAX_CONN)
+    {
+        LOG(ERR, "tcp connections exceeded, refuse %s\n", inet_ntoa(from.sin_addr));
+        closesocket(sock);
+        return;
+    }
+    conn_options(sock);
+    conns[i].sock = sock;
+    conns[i].len = 0;
+    LOG(INFO, "tcp conn %d accepted from %s:%d\n", i, inet_ntoa(from.sin_addr), ntohs(from.sin_port));
+}
+
+static void tcp_server_task(void *arg)
+{
+    int listen_sock = -1, i, busy;
+
+    (void)arg;
+    while(1)
+    {
+        if(listen_sock < 0)
+        {
+            listen_sock = open_listen(cfg.port);
+            if(listen_sock < 0)
+            {
+                delay_ms(RETRY_DELAY_MS);
+                continue;
+            }
+            LOG(INFO, "tcp server listen on port %d\n", cfg.port);
         }
 
-#ifdef DEBUG_TCP_SERVER
-        LOG(INFO, "socket recv:%d bytes\n", len);
-#endif
-        mng.recv_len = len;
-        tcp_server_recv_callback(&mng);
-        continue;
+        accept_conn(listen_sock);
 
-tcp_server_exit:
+        busy = 0;
+        for(i = 0; i < TCP_SERVER_MAX_CONN; i++)
         {
-			if(mng.send_buf != NULL)
-			{
-				free(mng.send_buf);
-			}
-			if(mng.recv_buf != NULL)
-			{
-				free(mng.recv_buf);
-			}
-            leave_tcp_server_callback(&mng);
-            LOG(INFO, "socket:%d recving occur error, errno:%d\n", sock, errno);
-            closesocket(sock);
-			break;
+            if(conns[i].sock >= 0)
+            {
+                busy |= serve_conn(i);
+            }
         }
+        delay_ms(busy ? POLL_BUSY_MS : POLL_IDLE_MS);
     }
 }
 
-void tcp_server_listen_task(void *arg)
+int tcp_server_start(const tcp_server_cfg_t *c)
 {
-    int port = *(int*)arg;
-    if (port <= 0 || port > 65535)
-    {
-        LOG(ERR, "port illegal\n");
-        return;
-    }
+    int i, ret;
 
-	struct netdev *netdev = RT_NULL;
-	
-    int sockfd;
-    struct sockaddr_in server_addr;
-
-    int sock;
-    struct sockaddr_in source_addr;
-    socklen_t addr_len;
-tcp_server_init:
-    netdev = netdev_get_by_name("e0");
-    if (netdev == RT_NULL)
+    if(c == NULL || c->port == 0 || c->frame_len == NULL || c->handle == NULL)
     {
-		LOG(ERR, "not finde netdev e0\n");
-        return;
+        return -1;
     }
-	
-    sockfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sockfd < 0) 
+    if(started)
     {
-        LOG(ERR, "create socket failed, errno:%d\n", errno);
-        delay_ms(5000);
-        goto tcp_server_init;
+        return -2;
     }
-    memset(&server_addr, 0, sizeof(server_addr));
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_addr.s_addr = netdev->ip_addr.addr; //INADDR_ANY;
-    server_addr.sin_port = htons(port);
-    if (bind(sockfd, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) 
+    cfg = *c;
+    for(i = 0; i < TCP_SERVER_MAX_CONN; i++)
     {
-#ifdef DEBUG_TCP_SERVER
-        LOG(ERR, "bind failed\n");
-#endif
-        closesocket(sockfd);
-        delay_ms(5000);
-        goto tcp_server_init;
+        conns[i].sock = -1;
+        conns[i].len = 0;
     }
-    if (listen(sockfd, 3) < 0) 
+    ret = task_create("tcp_srv", tcp_server_task, NULL, TCP_TASK_STACK, TCP_TASK_PRIORITY);
+    if(ret != 0)
     {
-#ifdef DEBUG_TCP_SERVER
-        LOG(ERR, "listen failed\n");
-#endif
-        closesocket(sockfd);
-        delay_ms(5000);
-        goto tcp_server_init;
+        return -3;
     }
-
-    LOG(INFO, "port:%d\n", port);
-    while (1)
-    {
-        addr_len = sizeof(source_addr);
-        sock = accept(sockfd, (struct sockaddr *)&source_addr, &addr_len);
-        if (sock < 0)
-        {
-            LOG(ERR, "accept errno:%d\n", errno);
-            continue;
-        }
-
-        if(accept_tcp_server_callback(sockfd, port) < 0)
-        {
-            closesocket(sock);
-            delay_ms(5000);
-            LOG(ERR, "listen port:%d connection was exceeded\n", port);
-            continue;
-        }
-
-        LOG(INFO, "accepted ip address:%s:%d\n",
-             inet_ntoa(source_addr.sin_addr), ntohs(source_addr.sin_port));
-        arg_t arg;
-        arg.listen_port = port; 
-        arg.sock = sock; 
-
-        char str[20];
-        sprintf(str, "tcp_server:%d", sock);
-        rt_thread_t tid = rt_thread_create(str, tcp_server_task, (void*)&arg, 1024, 10, 10);
-        if (tid != RT_NULL)
-            rt_thread_startup(tid);
-        delay_ms(50);
-    }
+    started = 1;
+    return 0;
 }

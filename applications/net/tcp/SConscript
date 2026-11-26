@@ -1,8 +1,8 @@
 from building import *
 
 cwd = GetCurrentDir()
-# tcp_server.c 是 rtu_s 原样导入，暂不参与编译，重写时再加入
-src = []
+# tcp_server.c：单任务非阻塞轮询的通用 TCP 服务
+src = ['tcp_server.c']
 path = [cwd]
 
 group = DefineGroup('net', src, depend = [''], CPPPATH = path)
