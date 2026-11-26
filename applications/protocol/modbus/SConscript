@@ -1,8 +1,8 @@
 from building import *
 
 cwd = GetCurrentDir()
-# mb_slave.c 是 rtu_s 原样导入，暂不参与编译，重写时再加入
-src = []
+# mb_slave.c：从站 PDU 处理；mb_frame.c：RTU、TCP 的帧头帧尾处理
+src = ['mb_slave.c', 'mb_frame.c']
 path = [cwd]
 
 group = DefineGroup('protocol', src, depend = [''], CPPPATH = path)

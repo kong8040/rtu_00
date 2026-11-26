@@ -1,340 +1,176 @@
 
-#include <stdlib.h>
+#include <string.h>
 
-#include "config/config.h"
-#include "common/crc.h"
-#include "sys/log.h"
-#include "sys/mutex.h"
-#include "mb_slave.h"
 #include "mb.h"
+#include "mb_slave.h"
 
-#define DEBUG_MB_SLAVE
+#define GET_U16(p)  ((uint16_t)(((p)[0] << 8) | (p)[1]))
 
-mb_table_t mb_table;
-mb_memory_t mb_memory;
-
-int mb_data(uint8_t func, uint16_t addr, uint16_t quantity, uint8_t *data)
+static int exception(uint8_t func, uint8_t code, uint8_t *rsp)
 {
-    take_mutex(MB_DATA_MUTEX);
-    bool bool_value;
-    uint16_t index = 0;
-    int len = 0;
-    switch (func)
+    rsp[0] = func | 0x80;
+    rsp[1] = code;
+    return 2;
+}
+
+/* 0x01 读线圈、0x02 读离散输入 */
+static int read_bits(const mb_slave_ops_t *ops, uint8_t func, const uint8_t *req,
+                     uint16_t len, uint8_t *rsp)
+{
+    int (*reader)(uint16_t) = (func == MB_READ_COILS) ? ops->read_coil : ops->read_discrete;
+    uint16_t num = (func == MB_READ_COILS) ? ops->coil_num : ops->discrete_num;
+    uint16_t addr, qty, bytes, i;
+    int v;
+
+    if(len != 5) return exception(func, MB_ILLEGAL_DATA_VALUE, rsp);
+    addr = GET_U16(req + 1);
+    qty = GET_U16(req + 3);
+    if(qty == 0 || qty > MB_MAX_READ_BITS) return exception(func, MB_ILLEGAL_DATA_VALUE, rsp);
+    if(reader == NULL || (uint32_t)addr + qty > num) return exception(func, MB_ILLEGAL_DATA_ADDRESS, rsp);
+
+    bytes = (qty + 7) / 8;
+    rsp[0] = func;
+    rsp[1] = (uint8_t)bytes;
+    memset(rsp + 2, 0, bytes);
+    for(i = 0; i < qty; i++)
+    {
+        v = reader(addr + i);
+        if(v < 0) return exception(func, MB_SLAVE_DEVICE_FAILURE, rsp);
+        if(v) rsp[2 + i / 8] |= (uint8_t)(1 << (i % 8));
+    }
+    return 2 + bytes;
+}
+
+/* 0x03 读保持寄存器、0x04 读输入寄存器。保持寄存器没有数据，数量合法也回非法数据地址 */
+static int read_regs(const mb_slave_ops_t *ops, uint8_t func, const uint8_t *req,
+                     uint16_t len, uint8_t *rsp)
+{
+    uint16_t words[MB_MAX_READ_REGS];
+    uint16_t addr, qty, i;
+
+    if(len != 5) return exception(func, MB_ILLEGAL_DATA_VALUE, rsp);
+    addr = GET_U16(req + 1);
+    qty = GET_U16(req + 3);
+    if(qty == 0 || qty > MB_MAX_READ_REGS) return exception(func, MB_ILLEGAL_DATA_VALUE, rsp);
+    if(func != MB_READ_INPUT_REGISTERS || ops->read_input_regs == NULL ||
+       (uint32_t)addr + qty > ops->input_reg_num)
+    {
+        return exception(func, MB_ILLEGAL_DATA_ADDRESS, rsp);
+    }
+    if(ops->read_input_regs(addr, qty, words) < 0)
+    {
+        return exception(func, MB_SLAVE_DEVICE_FAILURE, rsp);
+    }
+    rsp[0] = func;
+    rsp[1] = (uint8_t)(qty * 2);
+    for(i = 0; i < qty; i++)
+    {
+        rsp[2 + i * 2] = (uint8_t)(words[i] >> 8);
+        rsp[3 + i * 2] = (uint8_t)words[i];
+    }
+    return 2 + qty * 2;
+}
+
+/* 0x05 写单个线圈，应答是请求的原样回显 */
+static int write_single_coil(const mb_slave_ops_t *ops, const uint8_t *req,
+                             uint16_t len, uint8_t *rsp)
+{
+    uint16_t addr, value;
+
+    if(len != 5) return exception(MB_WRITE_SINGLE_COIL, MB_ILLEGAL_DATA_VALUE, rsp);
+    addr = GET_U16(req + 1);
+    value = GET_U16(req + 3);
+    if(value != 0x0000 && value != 0xFF00)
+    {
+        return exception(MB_WRITE_SINGLE_COIL, MB_ILLEGAL_DATA_VALUE, rsp);
+    }
+    if(ops->write_coil == NULL || addr >= ops->coil_write_num)
+    {
+        return exception(MB_WRITE_SINGLE_COIL, MB_ILLEGAL_DATA_ADDRESS, rsp);
+    }
+    if(ops->write_coil(addr, value == 0xFF00) < 0)
+    {
+        return exception(MB_WRITE_SINGLE_COIL, MB_SLAVE_DEVICE_FAILURE, rsp);
+    }
+    memcpy(rsp, req, 5);
+    return 5;
+}
+
+/* 0x0F 写多个线圈。先检查完所有条件再写，不会写一半 */
+static int write_multiple_coils(const mb_slave_ops_t *ops, const uint8_t *req,
+                                uint16_t len, uint8_t *rsp)
+{
+    uint16_t addr, qty, i;
+
+    if(len < 6) return exception(MB_WRITE_MULTIPLE_COILS, MB_ILLEGAL_DATA_VALUE, rsp);
+    addr = GET_U16(req + 1);
+    qty = GET_U16(req + 3);
+    if(qty == 0 || qty > MB_MAX_WRITE_BITS || req[5] != (qty + 7) / 8 || len != 6 + req[5])
+    {
+        return exception(MB_WRITE_MULTIPLE_COILS, MB_ILLEGAL_DATA_VALUE, rsp);
+    }
+    if(ops->write_coil == NULL || (uint32_t)addr + qty > ops->coil_write_num)
+    {
+        return exception(MB_WRITE_MULTIPLE_COILS, MB_ILLEGAL_DATA_ADDRESS, rsp);
+    }
+    for(i = 0; i < qty; i++)
+    {
+        if(ops->write_coil(addr + i, (req[6 + i / 8] >> (i % 8)) & 1) < 0)
+        {
+            return exception(MB_WRITE_MULTIPLE_COILS, MB_SLAVE_DEVICE_FAILURE, rsp);
+        }
+    }
+    memcpy(rsp, req, 5);
+    return 5;
+}
+
+/* 0x06、0x10 写保持寄存器：没有数据，长度和数量合法也回非法数据地址 */
+static int write_regs(uint8_t func, const uint8_t *req, uint16_t len, uint8_t *rsp)
+{
+    uint16_t qty;
+
+    if(func == MB_WRITE_SINGLE_REGISTER)
+    {
+        if(len != 5) return exception(func, MB_ILLEGAL_DATA_VALUE, rsp);
+    }
+    else
+    {
+        if(len < 6) return exception(func, MB_ILLEGAL_DATA_VALUE, rsp);
+        qty = GET_U16(req + 3);
+        if(qty == 0 || qty > MB_MAX_WRITE_REGS || req[5] != qty * 2 || len != 6 + req[5])
+        {
+            return exception(func, MB_ILLEGAL_DATA_VALUE, rsp);
+        }
+    }
+    return exception(func, MB_ILLEGAL_DATA_ADDRESS, rsp);
+}
+
+int mb_slave_pdu(const mb_slave_ops_t *ops, const uint8_t *req, uint16_t req_len,
+                 uint8_t *rsp, uint16_t rsp_size)
+{
+    uint8_t func;
+
+    if(ops == NULL || req == NULL || rsp == NULL || req_len < 1 || rsp_size < MB_MAX_PDU_SIZE)
+    {
+        return 0;
+    }
+    func = req[0];
+    switch(func)
     {
     case MB_READ_COILS:
-        for(int i = 0; i < quantity; i++)
-        {
-            bool_value = mb_memory.coils[(addr - mb_table.start_coils_addr) + i];
-            index = i / 8;
-            data[index] |= (bool_value << (i % 8));
-        }
-        len = (quantity + 7) / 8;
-        break;
     case MB_READ_DISCRETE_INPUTS:
-        for(int i = 0; i < quantity; i++)
-        {
-            bool_value = mb_memory.discrete_inputs[(addr - mb_table.start_input_registers_addr) + i];
-            index = i / 8;
-            data[index] |= (bool_value << (i % 8));
-        }
-        len = (quantity + 7) / 8;
-        break;
+        return read_bits(ops, func, req, req_len, rsp);
     case MB_READ_HOLDING_REGISTERS:
-        memcpy(data, &mb_memory.holding_registers[addr * 2 - mb_table.start_holding_registers_addr], quantity * 2);
-        len = quantity * 2;
-        break;
     case MB_READ_INPUT_REGISTERS:
-        memcpy(data, &mb_memory.input_registers[addr * 2 - mb_table.start_input_registers_addr], quantity * 2);
-        len = quantity * 2;
-        break;
+        return read_regs(ops, func, req, req_len, rsp);
     case MB_WRITE_SINGLE_COIL:
-        mb_memory.coils[addr - mb_table.start_coils_addr] = data[0];
-        len = 0x00;
-        break;
+        return write_single_coil(ops, req, req_len, rsp);
     case MB_WRITE_SINGLE_REGISTER:
-        memcpy(&mb_memory.holding_registers[addr * 2 - mb_table.start_holding_registers_addr], data, quantity * 2);
-        len = 0x00;
-        break;
     case MB_WRITE_MULTIPLE_REGISTERS:
-        memcpy(&mb_memory.holding_registers[addr * 2 - mb_table.start_holding_registers_addr], data, quantity * 2);
-        len = 0x00;
-        break;
+        return write_regs(func, req, req_len, rsp);
+    case MB_WRITE_MULTIPLE_COILS:
+        return write_multiple_coils(ops, req, req_len, rsp);
     default:
-        len = -1;
-        break;
+        return exception(func, MB_ILLEGAL_FUNCTION, rsp);
     }
-    release_mutex(MB_DATA_MUTEX);
-    return len;
-}
-int handle_read_coils(uint8_t *buffer, uint8_t *send_buf) 
-{
-    uint16_t start_addr = (buffer[2] << 8) | buffer[3];
-    uint16_t quantity = (buffer[4] << 8) | buffer[5];
-    if (start_addr < mb_table.start_coils_addr)
-        return -2;
-    if (start_addr + quantity > mb_table.start_coils_addr + mb_table.coils_num)
-        return -2;
-	if (quantity == 0)
-        return -2;
-    
-    uint8_t data[32] = {0};
-    int length = mb_data(MB_READ_COILS, start_addr, quantity, data);
-    if(length < 0) return -1;
-
-    send_buf[0] = buffer[0];
-    send_buf[1] = buffer[1];
-    send_buf[2] = (quantity + 7) / 8;
-    for(int i = 0; i < length; i++)
-    {
-        send_buf[3 + i] = data[i];
-    }
-    return length + 3;
-}
-int handle_read_discrete_inputs(uint8_t *buffer, uint8_t *send_buf) 
-{
-    uint16_t start_addr = (buffer[2] << 8) | buffer[3];
-    uint16_t quantity = (buffer[4] << 8) | buffer[5];
-    if (start_addr < mb_table.start_input_registers_addr) 
-        return -2;
-    if (start_addr + quantity > mb_table.start_input_registers_addr + mb_table.discrete_inputs_num) 
-        return -2;
-	if (quantity == 0)
-        return -2;
-    
-    uint8_t data[32] = {0};
-    int length = mb_data(MB_READ_DISCRETE_INPUTS, start_addr, quantity, data);
-    if(length < 0) return -1;
-
-    send_buf[0] = buffer[0];
-    send_buf[1] = buffer[1];
-    send_buf[2] = (quantity + 7) / 8;
-    for(int i = 0; i < length; i++)
-    {
-        send_buf[3 + i] = data[i];
-    }
-    return length + 3;
-}
-int handle_read_holding_registers(uint8_t *buffer, uint8_t *send_buf) 
-{
-    uint16_t start_addr = (buffer[2] << 8) | buffer[3];
-    uint16_t quantity = (buffer[4] << 8) | buffer[5];
-    if (start_addr < mb_table.start_holding_registers_addr) 
-        return -2;
-    if (start_addr + quantity > mb_table.start_holding_registers_addr + mb_table.holding_registers_num) 
-        return -2;
-	if (quantity == 0)
-        return -2;
-
-    uint8_t data[256] = {0};
-    int length = mb_data(MB_READ_HOLDING_REGISTERS, start_addr, quantity, data);
-    if(length < 0) return -1;
-
-    send_buf[0] = buffer[0];
-    send_buf[1] = buffer[1];
-    send_buf[2] = quantity * 2;
-    for(int i = 0; i < length; i++)
-    {
-        send_buf[3 + i] = data[i];
-    }
-    return length + 3;
-}
-int handle_read_input_registers(uint8_t *buffer, uint8_t *send_buf)
-{
-    uint16_t start_addr = (buffer[2] << 8) | buffer[3];
-    uint16_t quantity = (buffer[4] << 8) | buffer[5];
-    if (start_addr < mb_table.start_input_registers_addr) 
-        return -2;
-    if (start_addr + quantity > mb_table.start_input_registers_addr + mb_table.input_registers_num) 
-        return -2;
-	if (quantity == 0)
-        return -2;
-
-    uint8_t data[256] = {0};
-    int length = mb_data(MB_READ_INPUT_REGISTERS, start_addr, quantity, data);
-    if(length < 0) return -1;
-
-    send_buf[0] = buffer[0];
-    send_buf[1] = buffer[1];
-    send_buf[2] = quantity * 2;
-    for(int i = 0; i < length; i++)
-    {
-        send_buf[3 + i] = data[i];
-    }
-    return length + 3;
-}
-int handle_write_single_coil(uint8_t *buffer, uint8_t *send_buf) 
-{
-    uint16_t address = (buffer[2] << 8) | buffer[3];
-    uint16_t value = (buffer[4] << 8) | buffer[5];
-    if (address < mb_table.start_coils_addr) 
-        return -2;
-    if (address >= mb_table.start_coils_addr + mb_table.coils_num) 
-        return -2;
-    if (value != 0x0000 && value != 0xFF00) 
-        return -3;
-
-    uint8_t data[1];
-    if(value == 0xFF00) data[0] = 1;
-    else data[0] = 0;
-    mb_data(MB_WRITE_SINGLE_COIL, address, 1, data);
-
-    memcpy(send_buf, buffer, 6);
-    return 6;
-}
-int handle_write_single_register(uint8_t *buffer, uint8_t *send_buf) 
-{
-    uint16_t address = (buffer[2] << 8) | buffer[3];
-    if (address < mb_table.start_holding_registers_addr) 
-        return -2;
-    if (address >= mb_table.start_holding_registers_addr + mb_table.holding_registers_num) 
-        return -2;
-
-    uint8_t data[2];
-    memcpy(data, buffer + 4, 2);
-    mb_data(MB_WRITE_SINGLE_REGISTER, address, 1, data);
-
-    memcpy(send_buf, buffer, 6);
-    return 6;
-}
-int handle_write_multiple_registers(uint8_t *buffer, uint8_t *send_buf)
-{
-    uint16_t address = (buffer[2] << 8) | buffer[3];
-    uint16_t quantity = (buffer[4] << 8) | buffer[5];
-    if (address < mb_table.start_holding_registers_addr) 
-        return -2;
-    if (address + quantity > mb_table.start_holding_registers_addr + mb_table.holding_registers_num) 
-        return -2;
-    
-    uint8_t data[256];
-    memcpy(data, buffer + 7, quantity * 2);
-    mb_data(MB_WRITE_MULTIPLE_REGISTERS, address, quantity, data);
-
-    memcpy(send_buf, buffer, 6);
-    return 6;    
-}
-
-int handle_mb_request(uint8_t *buffer, int length, uint8_t *send_buf)
-{
-    uint8_t function_code = buffer[1];
-    switch (function_code)
-    {
-        // 读线圈状态
-        case MB_READ_COILS: return handle_read_coils(buffer, send_buf);
-        // 读输入状态
-        case MB_READ_DISCRETE_INPUTS: return handle_read_discrete_inputs(buffer, send_buf);
-        // 读保持寄存器
-        case MB_READ_HOLDING_REGISTERS: return handle_read_holding_registers(buffer, send_buf);
-        // 读输入寄存器
-        case MB_READ_INPUT_REGISTERS: return handle_read_input_registers(buffer, send_buf);
-        // 写单个线圈
-        case MB_WRITE_SINGLE_COIL: return handle_write_single_coil(buffer, send_buf);
-        // 写单个寄存器
-        case MB_WRITE_SINGLE_REGISTER: return handle_write_single_register(buffer, send_buf);
-        // 写多个线圈
-        //case MB_WRITE_MULTIPLE_COILS: return handle_write_multiple_coils(buffer, send_buf);
-        // 写多个寄存器
-        case MB_WRITE_MULTIPLE_REGISTERS: return handle_write_multiple_registers(buffer,send_buf);
-        default: 
-            return -1;
-    }
-}
-int handle_mb_rtu_request(uint8_t *buffer, int length, uint8_t *send_buf, uint16_t *send_len)
-{
-    if (length < 8) return -1; //Tx:000010-01 03 00 01 00 02 95 CB
-    uint16_t crc_received = buffer[length-1] << 8 |  buffer[length-2];
-    uint16_t crc_calculated = calculate_crc(buffer, length-2);
-    if (crc_received != crc_calculated) 
-        return -2;
-    
-    int ret = handle_mb_request(buffer, length, send_buf);
-    if(ret < 0)
-    {
-        #ifdef DEBUG_MB_SLAVE
-            LOG(ERR, "modbus errno:%d\n", ret);
-        #endif
-        send_buf[0] = buffer[0];
-        send_buf[1] = buffer[1] | 0x80;
-        if(ret == -1) send_buf[2] = MB_ILLEGAL_FUNCTION;
-        if(ret == -2) send_buf[2] = MB_ILLEGAL_DATA_ADDRESS;
-        if(ret == -3) send_buf[2] = MB_ILLEGAL_DATA_VALUE;
-        crc_calculated = calculate_crc(send_buf, 3);
-        send_buf[3] = (uint8_t)crc_calculated;
-        send_buf[4] = (uint8_t)(crc_calculated >> 8);
-        *send_len = 5;
-    }
-    else 
-    {
-		crc_calculated = calculate_crc(send_buf, ret);
-        send_buf[ret] = (uint8_t)crc_calculated;
-        send_buf[ret + 1] = (uint8_t)(crc_calculated >> 8);
-        *send_len = ret + 2;
-    }
-    return 0;
-}
-int handle_mb_tcp_request(uint8_t *buffer, uint16_t length, uint8_t *send_buf, uint16_t *send_len) 
-{
-    if (length < 12) return -1; //Tx:000003-00 3F 00 00 00 06 01 03 00 01 00 02 
-    uint16_t protocol_id = (buffer[2] << 8) | buffer[3];
-    uint16_t length_field = (buffer[4] << 8) | buffer[5];
-
-    if(length_field != length - 6) return -2;
-    if (protocol_id != 0) return -3;
-    
-    int ret = handle_mb_request(buffer + 6, length - 6, send_buf + 6);
-    if(ret < 0) 
-    {
-        #ifdef DEBUG_MB_SLAVE
-            LOG(ERR, "modbus errno:%d\n", ret);
-        #endif
-        memcpy(send_buf, buffer, 4);
-        send_buf[4] = 0x00;
-        send_buf[5] = 0x03;
-        send_buf[6] = buffer[6];
-        send_buf[7] = buffer[7] | 0x80;
-        if(ret == -1) send_buf[8] = MB_ILLEGAL_FUNCTION;
-        if(ret == -2) send_buf[8] = MB_ILLEGAL_DATA_ADDRESS;
-        if(ret == -3) send_buf[8] = MB_ILLEGAL_DATA_VALUE;
-        *send_len = 9;
-    }
-    else 
-    {
-        memcpy(send_buf, buffer, 4);
-        send_buf[4] = ret / 256;
-        send_buf[5] = ret % 256;
-        *send_len = ret + 6;
-    }
-    return 0;
-}
-
-void init_mb_table(mb_table_t *arg)
-{
-    memcpy(&mb_table, arg, sizeof(mb_table_t));
-}
-void init_modbus_slave()
-{
-    init_mutex(MB_DATA_MUTEX);
-    if(mb_table.coils_num == 0) mb_table.coils_num = 4;
-    if(mb_table.discrete_inputs_num == 0) mb_table.discrete_inputs_num = 4;
-    if(mb_table.holding_registers_num == 0) mb_table.holding_registers_num = 4;
-    if(mb_table.input_registers_num == 0) mb_table.input_registers_num = 4;
-    mb_memory.coils = (bool *)malloc(mb_table.coils_num);
-    mb_memory.discrete_inputs = (bool *)malloc(mb_table.discrete_inputs_num);
-    mb_memory.holding_registers = (uint8_t *)malloc(mb_table.holding_registers_num * 2);
-    mb_memory.input_registers = (uint8_t *)malloc(mb_table.input_registers_num * 2);
-    memset(mb_memory.coils, 0, mb_table.coils_num);
-    memset(mb_memory.discrete_inputs, 0, mb_table.discrete_inputs_num);
-    memset(mb_memory.holding_registers, 0, mb_table.holding_registers_num * 2);
-    memset(mb_memory.input_registers, 0, mb_table.input_registers_num * 2);
-}
-void destory_modbus_slave()
-{
-    destory_mutex(MB_DATA_MUTEX);
-    if(mb_memory.coils != NULL)
-        free(mb_memory.coils);
-    if(mb_memory.discrete_inputs != NULL)
-        free(mb_memory.discrete_inputs);
-    if(mb_memory.holding_registers != NULL)
-        free(mb_memory.holding_registers);
-    if(mb_memory.input_registers != NULL)
-        free(mb_memory.input_registers);
 }
