@@ -9,6 +9,7 @@
 #include "bll/udp_bll.h"
 #include "bll/tcp_server_bll.h"
 #include "bll/serial_port_bll.h"
+#include "bll/mqtt_bll.h"
 #include "bll/idle_bll.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
@@ -74,6 +75,13 @@ int main(void)
     if(ret != 0)
     {
         LOG(ERR, "init_serial_port_bll failed (%d)\n", ret);
+    }
+
+    /* MQTT 上云：配置里没有启用时直接返回 0，要在空闲任务之前创建，让它先注册软件看门狗 */
+    ret = init_mqtt_bll();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_mqtt_bll failed (%d)\n", ret);
     }
 
     /* 空闲任务：软件看门狗检查、喂硬件狗、运行灯、按键、定时重启。

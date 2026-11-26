@@ -1,0 +1,9 @@
+from building import *
+
+cwd = GetCurrentDir()
+# iot_cloud：云端数据的组包和下行解析，纯逻辑，不碰网络和系统。
+src = ['things_cloud.c']
+CPPPATH = [cwd]
+
+group = DefineGroup('iot_cloud', src, depend = [''], CPPPATH = CPPPATH)
+Return('group')

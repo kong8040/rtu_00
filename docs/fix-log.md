@@ -29,6 +29,7 @@
 | UDP 配置通道、e0 网络参数 | eab2ea8、ddf99ef | 已完成，上位机联调 |
 | Modbus 从站、TCP 服务 | 4d0e5d1（原样导入）、36f8b2a、cb60f01、f441172 | 已重写，Modbus TCP 板上验证通过；RTU 帧层只验证编译，待串口业务线程接入，见第 12 节 |
 | 串口业务线程 | 7331067 | 已完成，配置口板上验证；Modbus RTU 未上板，见 10.5 节 |
+| MQTT 上云 | 待补 | 已完成，本机 broker 板上验证；真实云平台、4G 未验证，见第 16 节 |
 | 空闲任务、软件看门狗、按键、定时重启 | f88aee3 | 已完成，板上验证；长按 5 秒恢复默认未验证，见第 15 节 |
 
 ---
@@ -776,3 +777,56 @@
 - 硬件定时器确实被 `board_wdt_stop()` 停掉、WDI 由 idle 任务喂：只看到 PB1 在翻转，分不出是谁在翻；物理 WDI 当前是否连接也没有复核。
 - 软件看门狗只验证了 `udp` 这一项；`tcp_srv`、`serial` 只验证了注册和上报，没有逐个让它们超时。
 - `enable_restart` 关闭时不重启（读代码确认，板上没有单独测）；时间未设置时不触发（`SYS_TIME_ERR_UNSET`，没有测）。
+
+---
+
+## 16. MQTT 上云（net/mqtt 客户端、iot_cloud、mqtt_bll）（已修改，本机 broker 板上验证；真实云平台和 4G 未验证，提交号待补）
+
+**问题（旧 `bll/mqtt_bll.c`、`iot_cloud/mqtt.c`、`things_cloud.c`、`pack.c`）**
+
+- `init_mqtt` 连接失败用 `goto CONNECT` 无限重试，线程卡在里面；连上以后没有断线检测，也不会重连。
+- 组包用 `strcpy(buf, json_buf)` 写进 2048 字节缓冲，没有长度检查，数据多了会溢出；`malloc` 不判空；`free` 写在 `while(1)` 之后，永远执行不到。
+- 下行解析：遍历节点后又按名字 `cJSON_GetObjectItem` 重查一次，多余；数字型下发只写 `double_data`、没设 `data.type`，而 `handle_down_command` 判断 DO 时读的是 `bool_data`。读代码推断：云端发数字 1 时 DO 不会动，只有 `true` 才有效（未上板验证）。
+- 键名大小写不一致：上传是小写 `di0/do0/ai0`，下行认大写 `DO0`。
+- 通道数用 `option.*_num`，没有取硬件实际通道数；AI 用 `sprintf` 写进字符串，没有长度限制，而 `data.h` 的字符串缓冲只有 10 字节。
+- `CHANGE_UPLOAD` 是空函数，什么都不发；`init_mqtt_bll` 不检查 `publish_topic`，为空时每个周期都静默失败。
+- 云端下发 DO 走 `digital_action`，会顺带点亮条件动作灯 LED3。
+- 取数据靠 `ch_key` 三层循环，已决定去掉。
+
+**修改（用户已确认，已实现；与计划的差异见下方）**
+
+- 新增 `net/mqtt/mqtt_client.c/.h`（连接、重连、订阅、发布、`MQTT_ProcessLoop`，不依赖 config）、`iot_cloud/things_cloud.c/.h`（状态读取、变化判断、组包、下行解析，纯逻辑）、`bll/mqtt_bll.c/.h`（配置校验、上传调度，业务层不出现 RT-Thread）。与计划的差异：这次没有建 `pack.c`（它的 `pack_item` 是给数据池点位用的，随 Modbus 主站迁移再建）；组包用 `cJSON_PrintPreallocated` 直接写进静态缓冲，放不下就失败；`mqtt_bll` 在 `main` 里要先于 `init_idle_bll` 创建，这样软件看门狗先注册上它。
+- 单任务，栈 4096，优先级 10；断线后关 socket，按 2 秒起步、30 秒封顶退避重连；每圈上报软件看门狗。
+- 缓冲全部静态；组包超长时丢弃这一包并记日志，不再 `strcpy`；下行 payload 拷进静态缓冲并补 `\0`（coreMQTT 的 payload 不带结束符）。
+- 启动前校验 `server`、`client_id`、`publish_topic` 非空；用户名、密码为空时不填；keepalive 60 秒；发布 QoS0，订阅 QoS1。
+- 上传键名统一大写 `DI0`、`DO0`、`AI0`（AI 仍按字符串 `%.3f` 上传，行为不变）；通道数取 `io_di_count()`、`io_do_count()`、`ai_count()`。
+- 下行：认大写 `DO0` 等键，布尔和数字都接受（非 0 为高）；DO 用 `write_digital`，不再点亮条件灯。其他键走扩展回调：Modbus 主站采集点位也要能控制，随主站迁移实现，现在记日志并忽略。
+- 变化上传（`CHANGE_UPLOAD`）：DI、DO 变化立即发整包；AI 变化超过预置阈值发整包，阈值先写成编译期常量，之后做成配置；连上后先发一包。
+- **行为变化**：
+  - 键名由小写改为大写（上传和下行统一）。
+  - 数字 1 现在能让 DO 动作。
+  - 云端下发 DO 不再点亮条件灯。
+  - `CHANGE_UPLOAD` 由空函数改为真正上传。
+  - 连接失败和断线会退避重连，不再卡死线程。
+- 不做：网络出口策略（先用默认网卡以太网跑通）；数据池上传（`pool_foreach`）随 Modbus 主站迁移接入，现在池里没有数据。
+- **待确认**：AI 键名按大写 `AI0` 处理（用户只说了 DO、DI）；变化模式下不另加周期整包保活，若云端需要保活再加。
+
+**验证**（板上，Keil 0 错误、11 个警告，警告数与之前一致）
+
+测试环境：板子直连电脑，没有外网。用 Python 标准库写了一个最小 MQTT 3.1.1 broker（`D:/code/rtu/mqtt_tools/mini_broker.py`，在仓库之外，不入库）。板子复位后用 J-Link 停在 `init_mqtt_bll` 入口，只在 RAM 里写 `mqtt_cfg` 再放行，Flash 没有被改。
+
+- 连接失败退避：主机名解析失败、连接被拒绝两种情况，都按 2、4、8 秒退避重试，线程没有卡死，软件看门狗没有复位。
+- 连接、订阅、周期上传（5 秒）：broker 收到 `CONNECT`、`SUBSCRIBE`，之后每 5 秒一包上行。键名大写，DI 8 路、DO 4 路、AI 8 路，等于硬件实际通道数。
+- 下行 DO：`true`、数字 `1`、数字 `0`、`false` 都生效，以上行包里的 DO 状态为准；旧代码里数字 1 不生效的问题已修掉。一包里带多个键（`DO2`、`DO3`）也能一起执行。
+- 下行异常：`DO9` 越界记日志 `cloud set DO9 failed`；`FOO`、`DO0x` 记「ignored」；非法 JSON 记「not valid json」。都没有影响任务，之后的上行照常。
+- 变化上传（`upload_mode = 1`）：连上先发一包；之后空闲的 14 秒内一包都没有；DO 变化后约 1 秒内多出一包，状态跟着变；两路 DO 同时变化只发一包。
+- 断线重连：杀掉 broker，板子日志出现 `MQTTRecvFailed`、`mqtt disconnected, reconnect`，退避后重连成功，订阅和上行恢复，软件看门狗没有复位；重连后约 30 秒收到 `PINGREQ`。
+- 测完所有 DO 都已回到关闭。
+
+**未验证**
+
+- 网线拔掉或 IP 不可达时，`getaddrinfo`、`connect` 会阻塞多久没有测。这次的失败都很快返回。如果阻塞超过软件看门狗的 10 秒，mqtt 任务会被复位。
+- DI 变化触发上传（没有驱动输入）；AI 变化阈值（AI0、AI1 读到的是满量程 40.160，其余 0，与接线有关，没有标准信号源，阈值 0.1 也只是预置值）。
+- 域名解析成功的情况（测试里只试了解析失败）；4G 路径；连真实的云平台，键名大写和上行格式是否被云端接受。
+- 配置里 `enable` 为 false 时的开机路径没有单独抓日志；长时间运行的稳定性和内存没有测。
+- AI 键名按大写 `AI0` 处理是我的理解，用户只说了 DO、DI，需要用户确认。
