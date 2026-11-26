@@ -261,7 +261,13 @@ rt_err_t rt_stm32_eth_tx(rt_device_t dev, struct pbuf *p)
     LOG_D("transmit frame length :%d", framelength);
 
     /* wait for unlocked */
-    while (EthHandle.Lock == HAL_LOCKED);
+    /* 中文说明：Lock 没有声明成 volatile，armclang 会把读取提到循环外，变成死循环；
+     * 另外空转不让出 CPU，持锁的低优先级线程得不到运行，也会死锁。
+     * 改成每次通过 volatile 指针重新读取，被占用时睡眠 1ms 让出 CPU */
+    while (*(volatile HAL_LockTypeDef *)&EthHandle.Lock == HAL_LOCKED)
+    {
+        rt_thread_mdelay(1);
+    }
 
     state = HAL_ETH_TransmitFrame(&EthHandle, framelength);
     if (state != HAL_OK)
