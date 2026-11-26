@@ -535,6 +535,32 @@
 
 **待确定**：正式版配置口和控制台的按键切换（3 秒内连按 3 次临时打开控制台、10 分钟自动回配置口、不保存；长按 5 秒松手恢复默认并重启）。方案已定，**未实现**。
 
+### 10.5 串口业务线程 serial_port_bll 重写（已修改，配置口板上验证，Modbus RTU 未上板，提交号待补）
+
+**问题（旧 `serial_port_bll.c`，原样导入的版本）**
+
+- 配置口下标用 `cnt == option.serial_num` 判断，新的 `serial_port` 里配置口编号是 `SERIAL_PORT_CONFIG`（等于 `MAX_SERIAL_PORT_NUM`）；`serial_num` 等于上限时 `mb_serial_cfg[cnt]` 越界。
+- `handle_config_tool` 的签名已变（要传应答缓冲大小和本机 IP）；每帧 `malloc(2096)` 不判空；配置口没有发送缓冲，帧不是 `#…*` 时落到 Modbus 分支，会向空指针或已释放的内存写应答。
+- RESTART、RESTORE_DEFAULT 不看是否执行成功，直接 `rt_hw_cpu_reset`。
+- 没有调用 `init_serial_port`，也不判断端口是否就绪。
+- Modbus RTU 完全不检查站号。
+- 主站模式线程传的是循环变量 `cnt` 的地址（栈地址传参）；透传模式没有处理；`deinit` 没有调用者，且用 `rt_thread_delete` 强杀线程。
+
+**修改**
+
+- 一个任务（`task_create`，栈 2048，优先级 10），业务层不出现 RT-Thread。`init_serial_port_bll()` 先调 `init_serial_port()`，只给就绪且需要处理的端口建事件；没有需要处理的端口就不建任务，免得空转。
+- 业务口：只处理 `SLAVE_MODE`，用 `mb_rtu_handle(mb_slave_bll_ops(), mb_serial_cfg[id].slave.addr, ...)`，按站号过滤，广播地址执行但不应答，CRC 不对不应答。站号不在 1~247 的端口跳过并记日志。主站、透传模式暂不处理，只记日志（主站属于最后一批移植）。
+- 配置口：整帧是 `#…*` 才交给 `handle_config_tool(..., NULL)`，应答缓冲是静态数组；只有应答 `STATUS == 0` 的 RESTART、RESTORE_DEFAULT 才在发完应答后等 200ms 再 `sys_reset`（与 udp_bll 一致）。
+- 静态缓冲，去掉 `malloc` 和 `deinit`。
+- 行为变化：Modbus RTU 现在按站号过滤；暂不实现 `slave.response_delay`（旧代码也没有用）。`CFG_PORT_SHARE_CONSOLE = 1` 时配置口不打开，任务自然跳过它。
+- `main` 在 `init_tcp_server_bll` 之后调用 `init_serial_port_bll()`。
+
+**验证**
+
+- 编译：Keil 0 错误。
+- 板上（配置口）：临时把 `CFG_PORT_SHARE_CONSOLE` 改成 0，从 COM6 发配置帧，共 6 项：广播搜索、连接、读配置、坏 CRC 不应答、Modbus 帧不应答、截断帧不应答，全部符合预期；另做 400 次连续连接，无异常。测完 `CFG_PORT_SHARE_CONSOLE` 已恢复成 1，该临时改动没有提交。
+- 未验证：Modbus RTU 从站上板。UART2 没有接电脑，目前只验证了编译，留待接线后补测（站号取 `mb_serial_cfg[].slave.addr`）；超长帧丢弃也未测。
+
 ---
 
 ## 11. UDP 配置通道和 e0 网络参数（ddf99ef）

@@ -2,9 +2,7 @@ from building import *
 
 cwd = GetCurrentDir()
 # bll：业务逻辑层，把 base、protocol、config 串起来。
-# serial_port_bll.c 目前是 rtu_s 原样导入，依赖尚未重写的串口业务线程，
-# 并且 handle_config_tool 的签名已变，所以暂不参与编译，重写时再加入。
-src = ['udp_bll.c', 'mb_slave_bll.c', 'tcp_server_bll.c']
+src = ['udp_bll.c', 'mb_slave_bll.c', 'tcp_server_bll.c', 'serial_port_bll.c']
 CPPPATH = [cwd]
 
 group = DefineGroup('bll', src, depend = [''], CPPPATH = CPPPATH)

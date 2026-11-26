@@ -1,140 +1,152 @@
 
 #include <stdint.h>
-#include <stdlib.h>
-
-#include <rtthread.h>
 
 #include "sys/log.h"
 #include "sys/event.h"
+#include "sys/task.h"
+#include "sys/sys_reset.h"
 #include "sys/delay_m.h"
+#include "common/common.h"
+#include "config/config.h"
 #include "config/config_tool.h"
 #include "base/serial_port.h"
-#include "protocol/protocol_poll.h"
-#include "protocol/modbus/mb_slave.h"
+#include "protocol/modbus/mb_frame.h"
+#include "mb_slave_bll.h"
 #include "serial_port_bll.h"
 
-//#define DEBUG_SERIAL_PORT_BLL
+#define SERIAL_TASK_STACK       2048
+#define SERIAL_TASK_PRIORITY    10
+#define SERIAL_WAIT_TIME        2       /* 等每个端口事件的时间，系统节拍数 */
+#define RESET_DELAY_MS          200     /* 应答发出去需要的时间，复位前等一下 */
+#define MB_ADDR_MIN             1
+#define MB_ADDR_MAX             247
 
-static rt_thread_t serial_port_bll_tid;
-static rt_thread_t serial_protocol_tid[MAX_SERIAL_PORT_NUM];
+/* 缓冲是静态的，只有这一个任务使用 */
+static uint8_t cfg_tx_buf[CFG_TOOL_MAX_REPLY + 16];
+static uint8_t mb_tx_buf[MB_RTU_MAX_FRAME];
+static uint8_t port_active[SERIAL_PORT_TOTAL];
+static const mb_slave_ops_t *slave_ops;
 
-int wait_serial_port_recv(uint8_t cnt, uint16_t timeout)
+/* 处理配置口的一帧，返回 1 表示需要在发完应答后复位 */
+static int handle_config_frame(serial_port_mng_t *m)
 {
-    if( recv_event(SERIAL_RECV_EVENT_0 + cnt, timeout) < 0)
-		return -1;
-	
-    int len = serial_port_recv(cnt);
-	if(len <= 0) 
-		return -2;
-	
-	return len;
-}
-void serial_port_bll_task(void *arg)
-{
-	int ret = 0;
-    serial_port_mng_t *mng = serial_port_mng;
+    int reply;
+    uint8_t cmd;
 
-	while(1)
-	{
-		for(int cnt = 0; cnt <= option.serial_num; cnt++)
-		{
-			if(cnt == option.serial_num)
-			{
-				if(recv_event(SERIAL_RECV_EVENT_0 + cnt, 10) < 0)
-					continue;
-				if(serial_port_recv(cnt) <= 0)
-					continue;
-				
-				if(mng[cnt].recv_buf[0] == '#' && mng[cnt].recv_buf[mng[cnt].recv_len - 1] == '*')
-				{
-					mng[cnt].send_buf = (uint8_t *)malloc(2096);
-					int send_len = handle_config_tool(mng[cnt].recv_buf, mng[cnt].recv_len, mng[cnt].send_buf);
-					if(send_len <= 0)
-					{
-						free(mng[cnt].send_buf);
-						continue;
-					}
-					serial_port_send(cnt, mng[cnt].send_buf, send_len);
-					free(mng[cnt].send_buf);
-					
-					if(mng[cnt].recv_buf[CMD] == RESTART ||
-						mng[cnt].recv_buf[CMD] == RESTORE_DEFAULT)
-					{
-						delay_ms(100);
-						rt_hw_cpu_reset();
-					}
-				}
-				else
-				{
-					ret = handle_mb_rtu_request(mng[cnt].recv_buf, mng[cnt].recv_len, 
-					mng[cnt].send_buf, &mng[cnt].send_len);
-					if(ret < 0) 
-					{
-						#ifdef DEBUG_SERIAL_PORT_BLL
-							LOG(ERR, "handle mb rtu errno:%d\n", ret);
-						#endif
-						continue;
-					}
-					serial_port_send(cnt, mng[cnt].send_buf, mng[cnt].send_len);
-				}
-			}
-			else
-			{
-				if(mb_serial_cfg[cnt].mode == SLAVE_MODE)
-				{
-					if( recv_event(SERIAL_RECV_EVENT_0 + cnt, 10) < 0 )
-						continue;
-					if(serial_port_recv(cnt) <= 0)
-						continue;
-					
-					ret = handle_mb_rtu_request(mng[cnt].recv_buf, mng[cnt].recv_len, 
-						mng[cnt].send_buf, &mng[cnt].send_len);
-					if(ret < 0) 
-					{
-						#ifdef DEBUG_SERIAL_PORT_BLL
-							LOG(ERR, "handle mb rtu errno:%d\n", ret);
-						#endif
-						continue;
-					}
-					serial_port_send(cnt, mng[cnt].send_buf, mng[cnt].send_len);
-				}
-			}
-		}
-	}
-}
-
-void init_serial_port_bll()
-{
-    for(int cnt = 0; cnt <= option.serial_num; cnt++)
+    if(m->recv_len < CFG_TOOL_OVERHEAD || m->recv_buf[0] != '#' ||
+       m->recv_buf[m->recv_len - 1] != '*')
     {
-		init_event(SERIAL_RECV_EVENT_0 + cnt);
-        if(mb_serial_cfg[cnt].mode == MASTER_MODE)
+        return 0;
+    }
+    cmd = m->recv_buf[CMD];
+    reply = handle_config_tool(m->recv_buf, m->recv_len, cfg_tx_buf, sizeof(cfg_tx_buf), NULL);
+    if(reply <= 0)
+    {
+        /* 负数是这一帧不需要应答（不完整、CRC 错） */
+        return 0;
+    }
+    serial_port_send(SERIAL_PORT_CONFIG, cfg_tx_buf, (uint16_t)reply);
+
+    /* 只有命令执行成功才复位，失败的应答 STATUS 为 0xFF */
+    return (cmd == RESTART || cmd == RESTORE_DEFAULT) && cfg_tx_buf[STATUS] == 0;
+}
+
+/* 处理业务口的一帧 Modbus RTU 请求 */
+static void handle_biz_frame(uint8_t id, serial_port_mng_t *m)
+{
+    int n;
+
+    n = mb_rtu_handle(slave_ops, (uint8_t)mb_serial_cfg[id].slave.addr,
+                      m->recv_buf, m->recv_len, mb_tx_buf, sizeof(mb_tx_buf));
+    if(n > 0)
+    {
+        serial_port_send(id, mb_tx_buf, (uint16_t)n);
+    }
+}
+
+static void serial_task(void *arg)
+{
+    serial_port_mng_t *m;
+    uint8_t id;
+    int len;
+
+    (void)arg;
+    while(1)
+    {
+        for(id = 0; id < SERIAL_PORT_TOTAL; id++)
         {
-            serial_protocol_tid[cnt] = rt_thread_create("seri_pro", 
-                protocol_poll, (void*)&cnt, 2 * 1024, 10, 10);
-            if (serial_protocol_tid[cnt] != RT_NULL)
-                rt_thread_startup(serial_protocol_tid[cnt]);
-            delay_ms(50);
+            if(!port_active[id])
+            {
+                continue;
+            }
+            if(recv_event(SERIAL_RECV_EVENT_0 + id, SERIAL_WAIT_TIME) < 0)
+            {
+                continue;
+            }
+            len = serial_port_recv(id);
+            if(len <= 0)
+            {
+                continue;
+            }
+            m = &serial_port_mng[id];
+            if(id == SERIAL_PORT_CONFIG)
+            {
+                if(handle_config_frame(m))
+                {
+                    delay_ms(RESET_DELAY_MS);
+                    sys_reset();
+                }
+            }
+            else
+            {
+                handle_biz_frame(id, m);
+            }
         }
     }
-	
-	serial_port_bll_tid = rt_thread_create("ser_bll", 
-		serial_port_bll_task, RT_NULL, 1024, 10, 10);
-	if (serial_port_bll_tid != RT_NULL)
-		rt_thread_startup(serial_port_bll_tid);
-	delay_ms(50);
 }
-void deinit_serial_port_bll()
+
+int init_serial_port_bll(void)
 {
-    for(uint8_t cnt = 0; cnt <= option.serial_num; cnt++)
+    uint8_t id;
+    int active = 0;
+
+    if(init_serial_port() <= 0)
     {
-		delete_event(SERIAL_RECV_EVENT_0 + cnt);
-        if(mb_serial_cfg[cnt].mode == MASTER_MODE)
-        {
-			if(serial_protocol_tid[cnt] != RT_NULL)
-           		rt_thread_delete(serial_protocol_tid[cnt]); 
-        }
+        LOG(INFO, "no serial port available\n");
+        return 0;
     }
-	if(serial_port_bll_tid != RT_NULL)
-		rt_thread_delete(serial_port_bll_tid); 
+    slave_ops = mb_slave_bll_ops();
+
+    for(id = 0; id < SERIAL_PORT_TOTAL; id++)
+    {
+        if(!serial_port_is_ready(id))
+        {
+            continue;
+        }
+        if(id != SERIAL_PORT_CONFIG)
+        {
+            if(mb_serial_cfg[id].mode != SLAVE_MODE)
+            {
+                LOG(INFO, "serial:%d mode %d is not handled yet, skipped\n", id, mb_serial_cfg[id].mode);
+                continue;
+            }
+            if(mb_serial_cfg[id].slave.addr < MB_ADDR_MIN || mb_serial_cfg[id].slave.addr > MB_ADDR_MAX)
+            {
+                LOG(ERR, "serial:%d slave addr %d illegal, skipped\n", id, mb_serial_cfg[id].slave.addr);
+                continue;
+            }
+        }
+        if(init_event(SERIAL_RECV_EVENT_0 + id) < 0)
+        {
+            LOG(ERR, "serial:%d create event failed, skipped\n", id);
+            continue;
+        }
+        port_active[id] = 1;
+        active++;
+    }
+    if(active == 0)
+    {
+        return 0;
+    }
+    return task_create("serial", serial_task, NULL, SERIAL_TASK_STACK, SERIAL_TASK_PRIORITY);
 }

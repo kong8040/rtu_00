@@ -8,6 +8,7 @@
 #include "net/net_if.h"
 #include "bll/udp_bll.h"
 #include "bll/tcp_server_bll.h"
+#include "bll/serial_port_bll.h"
 #include "board_gpio.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
@@ -68,7 +69,14 @@ int main(void)
         LOG(ERR, "init_tcp_server_bll failed (%d)\n", ret);
     }
 
-    /* 其它模块（串口、协议、网络、MQTT 等）随后分批迁移，在这里按顺序加入 */
+    /* 串口业务线程：Modbus RTU 从站和上位机配置口，同样要在 init_io、init_ai 之后 */
+    ret = init_serial_port_bll();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_serial_port_bll failed (%d)\n", ret);
+    }
+
+    /* 其它模块（空闲任务、MQTT 等）随后分批迁移，在这里按顺序加入 */
 
     while(1)
     {
