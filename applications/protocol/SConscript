@@ -1,0 +1,12 @@
+from building import *
+import os
+
+# protocol：协议层。目前只有 modbus/mb_slave 的 rtu_s 原样导入，暂不参与编译
+cwd = GetCurrentDir()
+group = []
+
+for item in os.listdir(cwd):
+    if os.path.isfile(os.path.join(cwd, item, 'SConscript')):
+        group = group + SConscript(os.path.join(item, 'SConscript'))
+
+Return('group')
