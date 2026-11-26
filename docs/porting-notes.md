@@ -2,6 +2,8 @@
 
 来源是旧工程 `D:/code/rtu/rtu_s/doc.txt`，这里只整理该文件。`p/applications` 下的 doc.txt 不再参考。
 
+本文件记录设计决策和环境；每一项问题的原始问题、修改和验证按模块登记在 **docs/fix-log.md**，之后每改一项都要在那里补一条。
+
 ## 基础信息
 
 - 目标芯片 STM32F407VE，RT-Thread 5.3.0，BSP 为 stm32f407-lckfb-skystar，工具链 Keil MDK（armclang）。
@@ -173,7 +175,7 @@ board/ports 里没被使用的 BSP 遗留（不删，登记在此）：`drv_file
 - 未验证：DS1302 备用电池断电保持。
 - config_tool.c 的校时已改为 sys_time_set（包里带完整的年月日时分秒）。
 
-## data_pool 设计（已确认，实施中）
+## data_pool 设计（已完成，已上板验证）
 
 rtu_s 的 data_pool 是扁平的「字符串 key → data_t 指针」hashmap，key 格式 `通道.device_id.addr.reg_type[.bit]`（十六进制）。ch_key 只是配置层级到 key 的缓存，真正的层级在 mb_serial_cfg[ch].master.registers[reg]。下发走 tag 扫配置，不经过 ch_key。protocol.read 成功返回 1，失败返回负数，所以 status>0 才是有效值，status<=0 时保留旧值只更新状态。
 

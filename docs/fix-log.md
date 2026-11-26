@@ -1,0 +1,667 @@
+# 问题与修改记录
+
+用途：记录旧代码（`D:/code/rtu/rtu_s`，以及新工程里最初原样导入的版本）中发现的问题、改成了什么、怎么验证的。
+
+**规则（之后每改一项都必须遵守）**
+
+1. 每改一项，就在本文件对应模块下补一条，写清楚「问题 → 修改 → 验证」。
+2. 「问题」写原来的代码哪里不对、后果是什么，尽量带文件名和函数名。
+3. 「修改」写现在怎么写的；**改变行为的单独标「行为变化」**。
+4. 「验证」写板上的测试项、命令、提交号；只验证了编译的直接写「只验证编译」。
+5. 没修的先记「待修改」，修好后改成「已修改」并补提交号。
+6. 提交号用 git 的短哈希。
+
+## 快速索引（模块 → 提交）
+
+| 模块 | 提交 | 状态 |
+|---|---|---|
+| 目录分层整理 | c8f1668、bbc9ff9、538bb7f、0cce971 | 已完成，板上验证 |
+| sys 加固 | 8428c07、b81082d | 已完成，只验证编译 |
+| common/third 修复 | fb9da2a、52cbd9f、09801f8、cacd2a4 | 已完成，只验证编译 |
+| config 重写 | 6334fbd、141890e、77882f3、4fb2cd6、092b807 | 已完成，板上验证 |
+| config_tool 重写 | cfc2f9e、e3d12ed | 已完成，板上验证加联调 |
+| 时间接口（DS1302、片内 RTC） | f7d9a62、887c5e6、0b49519、c43f2b6、8fbeca5 | 已完成，板上验证 |
+| main | da60511 | 已完成，板上验证 |
+| data_pool | 52dfb50、77df83d、fc7e340 | 已完成，板上验证 |
+| IO（DI/DO/脉冲/掉电保持） | ef5d290、ba1bd70、285d49a | 已完成，板上验证 |
+| AI（CS1237） | b4e3133、41d8cd4、663d47a、7ccc555 | 已完成，通信和换算验证，数值准确度未验证 |
+| 串口 | c194de5、7151d19 | 部分验证（UART2 回环未测） |
+| UDP 配置通道、e0 网络参数 | eab2ea8、ddf99ef | 已完成，上位机联调 |
+| Modbus 从站、TCP 服务 | 4d0e5d1（仅原样导入） | **待重写**，见第 11 节 |
+
+---
+
+## 1. 目录分层整理（2026-11-25）
+
+**问题**
+
+- 同样是"操作引脚的驱动"，`ds1302`、`cs1237` 放在 `applications/base/`，而 `board_io`、`board_ai` 放在 `board/ports/`，规则不一致。
+- `mqtt`（coreMQTT 的 SAL 传输层）和 `net_probe` 放在 `board/ports/`，但它们建立在 socket 之上，不碰硬件。
+- 副产物：`board_ai.h` 缺 `<stdint.h>`、`ai.c` 引用了搬走的 `AI_SETTLE_MS`，整理时暴露出来，已修。
+
+**修改**
+
+- 规则：`board/ports/` 放一切碰引脚、寄存器、芯片的代码（含外部芯片驱动）；`applications/sys/` 封装操作系统；`applications/base/` 只放不依赖硬件和系统的纯逻辑；`applications/net/` 放建立在 socket 之上的协议和网络工具；业务层不出现具体芯片名。
+- 搬迁：`ds1302`、`hw_rtc` → `board/ports/board_rtc/`，新增统一接口 `board_rtc.h`（`board_rtc_*` 片内、`board_ext_rtc_*` 外部，芯片返回码在板级层映射）；`cs1237` → `board/ports/board_ai/`，`board_ai` 提供 `board_ai_init/sample`；`mqtt`、`net_probe` → `applications/net/`；后续 `udp_m` → `applications/net/udp/`、`tcp_server` → `applications/net/tcp/`（导入未编译）。
+- 接口改造：`sys_time` 只调 `board_rtc`；`ai` 只调 `board_ai`；选通后 500ms 的稳定时间从逻辑层移到板级层；`ai_hold` 的等待上限改成逻辑层自己的常量。
+- 一律用 `git mv` 移动，历史可追溯。
+
+**验证**：每次搬迁后 Keil 编译 0 错误，并上板：时间一致、`time_test stress` 1000 次无异常、`io_test` 和 `ai_test` 全过、`net_probe ec800` 经 4G 解析并连接成功。
+
+**提交**：c8f1668（时钟）、bbc9ff9（ADC）、538bb7f（网络）、0cce971（文档）。
+
+**登记不删**：`board/ports/` 里没被使用的 BSP 遗留 `drv_filesystem.c`、`ef_fal_port.c`、`soft_spi_flash_init.c`、根目录 `spi_flash_init.c`、`fal/`、`pm/`。由 BSP 的 Kconfig 选项控制，当前都没开、工程也没引用；不删是因为有人在 menuconfig 里打开对应选项会找不到文件。
+
+---
+
+## 2. 系统层 applications/sys
+
+### 2.1 event / mutex / msg_queue 句柄越界与未判空（b81082d）
+
+**问题**
+
+- `event.c`、`mutex.c`、`msg_queue.c` 只判了上界 `arg >= MAX`。`arg` 为负时 `event[arg]`、`mutex[arg]`、`mq[arg]` 越界读写。
+- 创建失败或删除之后句柄是 `NULL`，后续 `send`/`take`/`recv` 直接解引用。
+- 对象名用 `sprintf` 生成，没有长度保护。
+
+**修改**：三处都改成判 `arg < 0 || arg >= MAX || 句柄 == RT_NULL`；`snprintf` 生成名字；删除后把句柄置 `NULL`；`mutex.c` 补上自己的头文件包含。
+
+**验证**：只验证编译。这些接口当时还没有调用方。
+
+### 2.2 log 缓冲溢出（b81082d）
+
+**问题**
+
+- `log_fun()` 用 `vsprintf` 往 256 字节的栈缓冲写，日志内容超过 256 字节会写穿栈。
+- `log.h` 声明了 `init_syslog()`，但没有实现。
+- `LOG` 宏用旧式 `args...` 写法。
+
+**修改**：`vsnprintf` 截断；删掉没实现的 `init_syslog`；`LOG` 宏改成 `__VA_ARGS__`。
+
+**验证**：只验证编译。
+
+**待修改（已知限制）**：`last_log` 是静态缓冲且无锁，多个线程同时打日志可能互相覆盖、重复抑制失效。中断上下文里不应调用 `LOG`（旧脉冲计数代码在中断里调用过，新实现已经不再这样用）。
+
+### 2.3 新增的系统封装
+
+**问题**：业务层直接调用 `rt_thread_create`、`rt_tick_get`、`rt_hw_cpu_reset`、RTC 设备，换系统或换芯片时改动面大。
+
+**修改（新增的 RT-Thread 用法，都隔离在 `sys/` 一个文件里）**
+
+- `sys/task.c` 的 `task_create`（ef5d290）：业务层建线程都走它。
+- `sys/sys_tick.c` 的 `sys_tick_ms`（77df83d）：开机毫秒计数，`rt_tick_get`，32 位回绕只用于相减。
+- `sys/sys_reset.c` 的 `sys_reset`（7151d19）：`rt_hw_cpu_reset`。
+- `sys/sys_time.c`：业务时间接口，见第 4 节。
+
+**验证**：`task_create` 被 io、ai、udp 三个任务使用；`sys_tick_ms` 被 data_pool 使用；`sys_reset` 被 udp_bll 的重启路径使用并在板上验证（改 IP、恢复默认后设备复位）。
+
+---
+
+## 3. common 和 third
+
+### 3.1 map_port（09801f8）
+
+**问题**
+
+- `init_map(map_t *map)` 里写的是 `map = hashmap_new();`，只改了形参，调用者的 map 永远未初始化，后续用它是野指针。
+- `put_data_to_map` 调用 `hashmap_get(*map, key, data)`，把业务数据指针当成输出参数。`hashmap_get` **未命中时也会写 `*arg = NULL`**（`hashmap.c` 里明确有这一行），于是往调用者对象的前 4 字节写 NULL——比如 `data_t` 的 `status` 字段被清零；命中时则写入旧指针并返回 -2，同样破坏对象。
+- 容量检查用 `len > MAX_MAP_NUM`，512 上限实际允许插入 513 条。
+- `hashmap_put` 的返回值被忽略，内存不足也返回成功。
+- 不判 `*map == NULL`。
+
+**修改**：`*map = hashmap_new()`；查重和取值用局部 `any_t old`；判 `*map`；`>=`；检查 `hashmap_put` 返回值（失败 -4）。
+
+**验证**：只验证编译。
+
+**后续决定**：rtu_s 里 `map_port` 的这三个函数没有任何调用点（已全仓 grep 确认），`data_pool` 不使用它，直接用 hashmap 并自己查重、自己管 key。`hashmap.c` 不改。
+
+### 3.2 str（09801f8）
+
+**问题**
+
+- `substring()` 不判 `src`/`dst` 空指针，`start` 超过字符串长度时越界读。
+- `hexstr_to_int()` 参数是 `char *`，NULL、空串、超长、非十六进制字符都没有处理，会越界或返回垃圾。
+
+**修改**：`substring` 判空，`start > strlen` 时输出空串；`hexstr_to_int(const char *)` 对 NULL、空串、超过 8 位、非十六进制返回 -1。
+
+**注意（待处理）**：8 位十六进制超过 `0x7FFFFFFF` 会返回负数，`FFFFFFFF` 和错误值 -1 相同。迁移调用点时必须区分。
+
+**验证**：只验证编译。
+
+### 3.3 crc（09801f8）
+
+**问题**：`calculate_crc` 参数不是 const；`crc32_init()` 没有写 `(void)`；`test_crc32` 在头文件里没有声明；`crc32_update` 单次最多 65535 字节没有说明。
+
+**修改**：参数改 `const`；`(void)`；补声明；加注释说明。
+
+**验证**：只验证编译。CRC16 的正确性后来在 config 工具联调中验证（上位机 C# 的 `Common.Crc16` 和固件 `calculate_crc` 互认）。
+
+### 3.4 cJSON 1.7.18 → 1.7.19（cacd2a4，用户自己的提交）
+
+**问题**
+
+- 旧版 `cJSON_SetNumberHelper` 不判空；打印数组和对象时没有嵌套深度限制，深嵌套会消耗栈。
+- `cJSON.c` 使用 `NAN`，armclang 在当前浮点选项下报警告。
+
+**修改**：上游 1.7.19 补了判空和嵌套深度检查；`third/SConscript` 加 `LOCAL_CCFLAGS = ' -Wno-nan-infinity-disabled'`。
+
+**验证**：编译无新增警告。
+
+### 3.5 hashmap 库本身（未改，已知）
+
+**问题**：`hashmap_put` 遇到已存在的 key 会覆盖同一槽位并让 `size++`；rehash 中途内存不足会留下半张表且不回滚；`hashmap_free` 不释放 key 和 value；`hashmap.h` 末尾 `#endif __HASHMAP_H__` 有多余 token 警告。
+
+**修改**：不改库。`data_pool` 在锁内自己查重，key 存在点位结构里，点位长期有效。
+
+**验证**：`pool_test` 覆盖重复 key、满、释放等场景。
+
+---
+
+## 4. config（配置存储）
+
+### 4.1 12 个固定 512 字节槽（141890e）
+
+**问题**：旧设计把配置分成 12 个 512 字节的槽，但代码每次都是整区擦除再全量重写，槽位没有带来任何收益；偏移写死；`mb_serial_cfg` 是 1940 字节 ×2，只能靠"它是最后一槽"的特例才没写坏。
+
+**修改**：整块 `config_blob_t`（4868 字节）加头部 `cfg_header_t{magic, ver, len, seq, crc}`，存在 `cfg` 分区（16KB）。写入顺序是擦除 → 写负载 → 最后写头部（头部是提交标记），写后读回校验 CRC。`seq` 预留给以后的 A/B 双份。
+
+**行为变化**：存储格式与旧固件不兼容，旧格式不做迁移（按没有现场设备处理）。
+
+**验证**：`cfg_test` 全部 PASS（含 CRC 损坏、头部损坏、空白分区、长度和版本不符）；`cfg_init wipe` 和 `cfg_init corrupt` 后恢复默认并重启保持。
+
+### 4.2 opt 分区擦除越界（141890e）
+
+**问题**：旧 `config_mem.c` 的 `storage_option()` 在 8KB 的 `opt` 分区上执行 `fal_partition_erase(opt, 0, 16 * 1024)`。FAL 在 `addr + size > part->len` 时直接返回 -1 且不擦除。空白 Flash 上首次写入碰巧成功；只要 opt 区有旧数据，NOR Flash 只能把 1 写成 0，写入失败，`first_run_flag` 读不回来，于是每次开机都恢复默认并重写 cfg，用户配置被冲掉。
+
+**修改**：存储层按分区实际大小只擦需要的扇区：`(len + 扇区 - 1) / 扇区 * 扇区`，且不超过分区长度。
+
+**验证**：`cfg_init wipe` 后重启仍保持；`cfg_opt` 设置后重启保持。
+
+### 4.3 fal_partition_find 未判空（141890e）
+
+**问题**：旧代码不判 `fal_partition_find` 的返回值。FAL 内部用 `RT_ASSERT(part)`，分区找不到直接死机。
+
+**修改**：存储层判空返回 `CFG_STORE_ERR_PART`，`config_init` 据此恢复默认并写回。
+
+**验证**：`cfg_test` 里的 "missing partition" 一项。
+
+### 4.4 无校验、无版本、断电不安全（141890e）
+
+**问题**：旧代码只靠 `first_run_flag` 判断首次运行；擦除后断电，魔数仍然有效，cfg 区全空却被当成有效配置；配置结构变化没有任何检测。
+
+**修改**：头部带 `ver`、`len`、`crc`；读取时校验魔法字、版本、长度、CRC，任何一项不符都恢复默认并写回。结构体大小用 `CFG_STATIC_ASSERT` 锁住（`config_blob_t` 4868、`option_t` 9），改大小编译失败，提醒同时递增 `CFG_VER` 和改上位机。
+
+**验证**：`cfg_test` 的版本、长度、CRC、空白分区各项；`cfg_init corrupt` 报 -5 并恢复默认。
+
+### 4.5 default_config 不清零（141890e）
+
+**问题**：`default_config()` 只给部分字段赋值。运行时执行"恢复默认"后，`apn_cfg`、`network_cfg.mac`、`registers[].bit_pos`、`str_size`、串口 `interface` 等残留旧值。
+
+**修改**：`config_default()` 先 `memset` 整个 `config_blob_t`。
+
+**验证**：`cfg_test` 的 "default config is valid"；`cfg_init corrupt` 后各字段为默认值。
+
+### 4.6 默认值的笔误（141890e）
+
+**问题**：`config.c:40` 写着 `di_cfg.anti_shake_time = FALLING;`，把 10 覆盖成 1，而 `edge_trigger` 一直是 0（RISING）。
+
+**修改**：`di_cfg.edge_trigger = FALLING`，`anti_shake_time = 10`。
+
+**行为变化**：默认防抖 10ms、下降沿触发。用户已确认。
+
+**验证**：`cfg_test` 的 "default edge is FALLING"；板上实测默认 `edge=1 shake=10`。
+
+### 4.7 option 持久化没有意义（141890e）
+
+**问题**：`init_machine_info()` 每次开机都用常量覆盖 `option`（serial_num=1、di_num=8 等），opt 分区里存的值实际上没用，只剩 `first_run_flag` 一个魔数。
+
+**修改**：`option_t` 存在 `opt` 分区，用同一套头部和 CRC；去掉 `first_run_flag`；`cfg_opt <di> <do> <ai> [serial]` 设置，重启生效；`config_init` 分别加载 opt 和 cfg，各自无效各自恢复默认。
+
+**验证**：`cfg_opt` 设置 16/8/12/1 后重启保持；之后又按硬件改回 8/4/8。
+
+### 4.8 没有取值校验（141890e）
+
+**问题**：字符串没有强制补结束符；`upload_cycle = 0` 会让 MQTT 任务的 `cnt % (upload_cycle * 10)` 除零；地址、时间、端口都可能越界。
+
+**修改**：`config_validate()` 统一做字符串补 0、bool 归一化、范围检查（波特率 1200~921600、数据位 5~8、停止位 1~2、从站地址 1~247、`upload_cycle` 1~86400、时间字段范围等）。`COMMIT` 和开机加载共用。
+
+**验证**：`cfg_test` 的非法值各项；`cfgtool_test` 里写 `upload_cycle = 0` 提交被拒并返回 MQTT 段号。
+
+### 4.9 上位机分 4 包写，可能半新半旧（141890e）
+
+**问题**：旧上位机把配置分成 1~4 包直接写全局变量，只有第 4 包才写 Flash。中途失败或第 4 包没到，运行中的配置处于半新半旧状态；写入失败仍然回复成功。
+
+**修改**：上位机读写的是暂存区（`config_blob_read/write/commit`）；`COMMIT` 先校验再写 Flash，成功才算提交。配置重启后生效，不改运行中的配置，所以**不需要锁**，也没有改 `sys/`。
+
+**验证**：`cfg_test commit`；`cfgtool_test` 的提交和拒绝路径；UDP 联调里的写、提交、重启。
+
+### 4.10 CFG_ERR_NOT_READY 加过又删掉（4fb2cd6 → 092b807）
+
+**问题与过程**：初版加了"`config_init` 未执行时拒绝暂存区访问"和 `config_is_ready()`。用户指出 `main` 总是先执行 `config_init`，这个保护没有必要，于是删掉（092b807），包括 `cfg_test` 里"没初始化就先跑一次"的代码。
+
+**当前状态**：没有 `CFG_ERR_NOT_READY`，也没有 `config_is_ready`。
+
+**验证**：`cfg_test` 全部 PASS。
+
+### 4.11 结构体大小变化会悄悄破坏上位机
+
+**问题**：固件结构体改一个字段，上位机的 Marshal 布局就错位，但两边都能编译。
+
+**修改**：`CFG_STATIC_ASSERT` 锁住 `sizeof(config_blob_t) == 4868` 和 `sizeof(option_t) == 9`；`CONNECT` 应答带 `cfg_ver`、`cfg_len`，上位机启动先比较。
+
+**验证**：联调里 `cfgVer=1 cfgLen=4868` 一致；故意改大小会编译失败（设计上）。
+
+**板上命令**：`cfg_test [commit]`（破坏性测试只用 `other` 分区）、`cfg_init [wipe|corrupt]`、`cfg_opt`。
+
+---
+
+## 5. config_tool（上位机配置协议）
+
+### 5.1 旧协议和解析漏洞（cfc2f9e）
+
+**问题**
+
+- 4 个固定包，只有第 4 包写 Flash，中途失败会产生半新半旧；写配置解析失败仍回复成功。
+- 长度检查漏洞：`buf[len-1]`、`len-3` 在 `len < 3` 时下溢；`parse_pack_N` 用 `len < sizeof(pack)` 比较，没有计入 6 字节包头和 3 字节包尾，会多读 9 字节；`upgrade_info.len` 是 `int`，负数能通过 `! = 0 && <= 2048` 后进 `memcpy`。
+- `upgrade_cnt++` 写在比较表达式里，一次错误后计数永久错位。
+- 广播和连接应答没有清零，栈上垃圾随包发出。
+- 临时缓冲 `malloc` 不判空。
+- **升级包写到外部 Flash 地址 0**，而新分区表 0~0x40000 是 `opt`/`cfg`/`state`/`log`，接上旧 spi_flash 后收到升级包就会覆盖配置。
+
+**修改**
+
+- 改成整块按偏移读写：`READ(2)` 请求 `{offset, len}`、应答 `{offset, len}` + 数据；`WRITE(3)` 只写暂存区；新增 `COMMIT(8)` 校验并写 Flash；每帧最多 512 字节（整块 4868 字节 10 帧，单帧约 525 字节，不会 IP 分片）。
+- 失败应答 `STATUS = 0xFF`，错误码放在原来恒为 0 的第 4、5 字节：长度不符、越界、写 Flash 失败、命令不支持、应答缓冲不够、时间非法、校验失败（低字节是 `config_validate` 的段号）。
+- `CONNECT` 应答增加 `cfg_ver`、`cfg_len`。
+- 校时包改成 `{year u16, month, day, hour, minute, second, reserved}` 共 8 字节，调用 `sys_time_set`（旧包只有时分秒，直接写 DS1302）。
+- `handle_config_tool(buf, len, out, out_size, local_ip)`：不依赖网络层和 RT-Thread；`local_ip` 只用于广播应答；检查 `len` 下溢、数据长度与声明不符、`offset + len` 溢出；没有 `malloc`；应答先清零。
+- `UPGRADE` 一律返回"不支持"，等 Bootloader 批改走 `download` 分区。
+- `config_blob_commit` 的校验错误加偏移 `CFG_COMMIT_ERR_VALIDATE(-200) + 段号`，和存储错误码区分（两个范围原来重叠）。
+
+**验证**：`cfgtool_test` 全部通过、`cfgtool_hex` 控制台桥联调 19 项、UDP 真实上位机联调 17 项；坏的 CRC 帧无应答、越界请求回对应错误码。
+
+**遗留**：升级路径（Bootloader 批）。
+
+### 5.2 控制台桥 cfgtool_hex（e3d12ed）
+
+**问题**：串口和 UDP 的传输层还没迁移，控制台一行最多 80 个字符（`FINSH_CMD_SIZE`），没法把 525 字节的帧整行贴进去。
+
+**修改**：`cfgtool_hex clr | add <hex> | run` 分段输入并打印应答的十六进制。只用于联调。
+
+---
+
+## 6. 时间接口（DS1302、片内 RTC、sys_time）
+
+### 6.1 DS1302 驱动（887c5e6）
+
+**问题**
+
+- `ds1302_get_time()`、`ds1302_get_date()` 返回的 `struct tm` 没有初始化，没填的字段是栈垃圾。
+- `tm_year` 返回 2000+年、`tm_mon` 返回 1~12，不符合标准库约定（年份减 1900、月份 0~11）。
+- 时间和日期分两次读，跨秒或跨日会拼错。
+- 秒寄存器 bit7 是时钟停止位，直接减掉，没有判断；首次上电或电池耗尽时时间不可信。
+- BCD 非法值没有检查。
+- 12 小时制没有处理。
+- `set_date` 的年份偏移由调用者负责；时间和日期分两次写。
+- 每次设置时间都打调试日志。
+
+**修改**
+
+- 突发读写（读 0xBF、写 0xBE），一次读/写完整时间，保证秒、分、时、日期一致。
+- `ds1302_get()` / `ds1302_set()` 返回错误码，`struct tm` 全部初始化，`tm_year` 减 1900、`tm_mon` 0~11，`tm_wday`、`tm_yday` 由日期推算。
+- 判断停止位（`DS1302_ERR_HALTED`）、BCD 合法性和范围、12 小时制。
+- `set` 内部处理 2000 年偏移，一次突发写；去掉调试日志。
+- 引脚 PA4/PA5/PA6 和微秒延时直接用 `rt_pin_*`、`rt_hw_us_delay`（用户决定不加 port 层）。
+
+**验证**：突发读 1000 次无异常；闰日 2024-02-29 到 03-01 正确；复位后同步一致。**未验证**：备用电池断电保持。
+
+### 6.2 片内 RTC 的时区换算（8fbeca5）
+
+**问题**：最初用 RT-Thread 的 `set_date`/`set_time` 写、`time()` + 手工整数换算读。`time()`、`mktime`、`localtime_r` 会按配置的时区（`RT_LIBC_TZ_DEFAULT_HOUR 8`）折算，片内时间比 DS1302 少 8 小时。
+
+**修改**：改用 `get_timestamp`/`set_timestamp` 存取原始秒数，`gmtime_r`/`timegm` 只做日历换算。整个系统只有一个设备本地时间，不做时区转换。
+
+**验证**：片内和 DS1302 一致（2026-11-24 21:30 等多次）。
+
+### 6.3 片内 RTC 硬件没有初始化（8fbeca5）
+
+**问题**：切换到 `get_timestamp` 之后，时间固定在 2000-04-23 01:00:38 不走。J-Link 读到 `RCC_BDCR = 0`，RTC 硬件根本没启动。原因：RT-Thread 的 RTC 硬件（LSE、RTC 时钟）要等 rtc 设备被 `rt_device_open` 才初始化，`time()` 会顺带打开设备，`get_timestamp`/`set_timestamp` 不会。
+
+**修改**：`hw_rtc_init()` 显式 `rt_device_open`，`hw_rtc_get/set` 内部自动调用，`sys_time_init` 也调用。
+
+**验证**：J-Link 读 `RCC_BDCR` 非 0，片内时间正常走时。
+
+### 6.4 复位后片内 RTC 不保持时间（8fbeca5）
+
+**问题**：复位后从 2000-01-01 开始走。BKP 标志丢失，驱动认为没配置过。
+
+**修改**：`main` 开机调用 `sys_time_init()`，从 DS1302 同步（DS1302 无效时保留片内时间并打日志）。
+
+**验证**：设置时间后复位，`sys_time_init` 后两边一致。
+
+### 6.5 sys_time_get 写得过于复杂（8fbeca5）
+
+**问题**：为了不在 `sys_time.c` 引入 RT-Thread 头文件，曾手写约 25 行日期换算。
+
+**修改**：换算移到板级层的 `hw_rtc`（用 `gmtime_r`），`sys_time_get` 只剩判空、取时间、检查年份。
+
+**验证**：`time_test` 全部命令。
+
+### 6.6 ext_rtc 抽象加过又删掉（0b49519 → 8fbeca5）
+
+**问题与过程**：初版加了 `ext_rtc` 一层薄抽象；用户认为多余，要求去掉，`sys_time` 直接调 `ds1302`。分层整理时再改为调 `board_rtc` 的统一接口。
+
+**当前状态**：没有 `ext_rtc`。业务层只出现 `sys_time_get/set` 和 `board_rtc_*`。
+
+---
+
+## 7. data_pool
+
+### 7.1 旧实现的缺陷（fc7e340）
+
+**问题**
+
+- `get_data_from_pool()` 先 `memcpy` 后判查找结果；key 不存在时 `hashmap_get` 把 item 置 NULL，从 NULL 拷贝 → 硬故障。
+- `destory_data_from_pool()` 对未初始化的 `data` 指针 `free`。
+- `insert_data_to_pool()` 的查重和插入不在同一临界区；重复 key 时 `hashmap_put` 会 `size++`；失败永远返回 0。
+- `set_data_to_pool()` 里 `data->type = item->type` 是对调用者临时结构的赋值，没有作用。
+- `strcpy` 无长度限制。
+- `len > MAX_POOL_NUM` 差一。
+- `ch_key` 用 `malloc(32)` 加 `%llx` 拼 key，64 位 `device_id` 加 `addr` 最长 42 字符，会越界。
+
+**修改**
+
+- 重写为「按需分配的点位 + 惰性 hashmap 索引」：每个点注册时单独 `malloc` 一次，开机后不释放；没有注册就不占内存；hashmap 只在第一次注册时创建。不改 `third/hashmap.c`。
+- key 存在点位结构里（hashmap 只借用指针），**去掉 `ch_key`**。key 用 48 字节缓冲，超长拒绝注册而不是截断。轮询线程注册后拿句柄直接用，不再查找。
+- 注册、写入、读取都在 `DATA_POOL_MUTEX` 内，临界区只 `memcpy`；`pool_foreach` 在锁内拷快照、锁外执行回调。
+- 时间戳用 `sys_tick_ms()`（不受校时影响，不会失败，没有开机未同步的特例），过期阈值固定 `POOL_EXPIRE_SEC 120`；过期、无效分开返回（`POOL_EXPIRED` / `POOL_INVALID`）。
+- `data_t` 去掉 `time_t time` 字段。
+- 按设备上传用 `pool_foreach(ch, dev_id, ...)`。
+
+**行为变化**：过期数据不再上传；读失败的通道保留上一次的值并标成无效。
+
+**验证**：`pool_test` 全部通过（注册、重复、超长、过期边界、字符串截断、遍历过滤、释放后重注册）；连续三次运行堆占用不变（30584）。
+
+### 7.2 待修改（protocol 迁移时）
+
+**问题**：`storage_proto_data()` 把 `proto_data->num` 字节（最大 128）拷进 `data.s_data.str`（只有 10 字节），越界写。
+
+**修改**：迁移 protocol 时按点位类型和缓冲区长度截断。
+
+**状态**：待修改。
+
+---
+
+## 8. IO（DI/DO/脉冲/掉电保持）
+
+### 8.1 越界通道会碰到 PA0（285d49a、ba1bd70）
+
+**问题**
+
+- `io.c` 的 `di_port[MAX_DI_NUM]`、`do_port[MAX_DO_NUM]` 只填了 8/4 个，其余补 0。`GET_PIN(A, 0)` 就是 0，于是没填的元素全指向 **PA0——4G 模块电源脚**。
+- `di_num > 8` 时 `init_io` 会把 PA0 配成上拉输入；`digital_action`/`read_digital` 对 `ch >= 4` 的 DO 会读写 PA0。
+- `digital_action` 完全没有通道检查。
+
+**修改**：板级 `board_io` 用定长引脚表；业务层通道数取 `min(option, 硬件)`；所有读写做边界检查，越界返回错误、不碰引脚。
+
+**验证**：`io_test` 的越界项（包括 PA0 回归检查）；J-Link 读 GPIOA 确认 PA0 不变。
+
+### 8.2 空白 Flash 会让 DO 上电全开（285d49a）
+
+**问题**：旧 `init_io` 从 Flash 读 DO 状态，判断 `if(do_status[i])` 置高。空白 Flash 读出 `0xFF`，于是第一次上电、擦除分区后 **4 路 DO 全部输出**；默认输出模式恰好是 `HOLD`。
+
+**修改**
+
+- DO 状态改成 16 字节记录 `{magic, seq, bits, crc}` 追加写进 `state` 分区：一个 4KB 扇区放 256 条，写满才擦下一个扇区，磨损摊平。
+- 开机扫描最后一条 CRC 有效的记录恢复；**没有有效记录就全部关断**，并打日志。
+- 恢复前先把脚拉低再配输出（板级 `INIT_BOARD_EXPORT`）。
+- 输出稳定 500ms 才写一条，短时间多次变化合并。
+
+**行为变化**：空白 Flash 从"全开"改为"全关"。用户已确认。
+
+**验证**：`io_test` 的存储测试（残缺记录、损坏记录、扇区绕圈）；擦空 `state` 分区重启输出全关；DO0/DO2 置位后 ODR=0x2800，重启恢复。
+
+**待修改（已知限制）**：擦新扇区的那几十毫秒 io 任务会暂停，这段时间的脉冲可能漏计。`RESTART_HOLD` 没有实现，行为同 `NONE_HOLD`（含义待用户确认）。SPI Flash 总线在多线程下是否有锁没有核实（DO 记录写和配置提交可能同时访问）。
+
+### 8.3 脉冲计数（285d49a）
+
+**问题**：旧实现每路 DI 挂引脚中断加一个定时器做去抖，中断回调里调用 `LOG`（内部是 printf）；`anti_shake_time = 0` 时定时器周期为 0。
+
+**修改**：改成 1ms 采样的去抖纯逻辑（`pulse.c`），没有中断和定时器；边沿指引脚原始电平（与旧代码一致）；去抖时间取 `di_cfg.anti_shake_time`；**计数改成 32 位**（用户决定）。
+
+**验证**：`io_test` 的去抖逻辑（含 32 位 tick 回绕、毛刺、抖动）；板上用 J-Link 驱动 PE7，5 个 60ms 脉冲计 5；50ms 去抖下 20 个毛刺计 0。10ms 去抖下 J-Link 的 USB 延迟偶尔超过 10ms，所以毛刺测试要用 50ms。
+
+### 8.4 不迁移的 base 文件
+
+**问题**：`gpio.c`、`misc.c`、`watchdog.c` 与新板级层重复。
+
+**修改**：不迁移。LED、按键、电源脚、硬件看门狗用板级层；`indicator` 保留灯的含义（运行灯 LED0、串口灯 LED1、条件灯 LED3）。`misc.c` 的 `timed_restart` 改用 `sys_time_get`，随 idle 批迁移。
+
+**验证**：`io_test`、心跳灯；定时重启未迁移，未验证。
+
+---
+
+## 9. AI（CS1237）
+
+### 9.1 换算没有生效（663d47a）
+
+**问题**：旧 `io.c` 里电流、电压两个公式被注释掉，实际输出的是 CS1237 输入端的 0~1.65V 原始伏特数，`ai_cfg.mode` 完全不起作用；电流公式分母还有笔误（`83388608`）。
+
+**修改**：按 `ai_cfg.mode` 换算：电流型 `码值 × 40.16 / 8388607`（mA，10V / 249Ω），电压型 `码值 × 10 / 8388607`（V）；校准斜率和偏移作用在换算后的 mA/V 上（旧代码作用在原始值上，和上位机显示单位对不上）。
+
+**行为变化**：`read_analog` 返回的工程值从伏特变为 mA 或 V。
+
+**验证**：`ai_test` 换算 9 项；通过上位机协议切换 `mode` 并提交，同一个饱和码值电流型 40.160 mA、电压型 10.000 V。
+
+### 9.2 读超时被当成 0（663d47a）
+
+**问题**：旧 `io.c` 读 CS1237 超时（-1）时直接把该路置 0。
+
+**修改**：读超时的通道保留上一次的值并标成无效，`read_analog` 返回 -3，Modbus 寄存器不更新。
+
+**验证**：`ai_test` 的无效状态；板上无信号时通道 2~7 保持无效。
+
+### 9.3 CS1237 驱动（7ccc555，位序列不变）
+
+**问题**
+
+- `cs1237_read_reg()` 只等 200µs 看数据就绪，没就绪就返回 0，而 **0 也是合法的寄存器值**。板上实测 20 次只有 8 次读到 `0x40`，12 次返回 0。
+- `cs1237_read_reg()` 用 0 表示"没就绪"和"值就是 0"两种含义；`c1237_read_adc()` 返回 -1 与合法的负码值混淆；函数名拼写错误。
+- `cs1237_write_reg()` 最长忙等 2 秒、`c1237_read_adc()` 最长忙等 110ms，全部空转 CPU。
+- 时钟脉冲没有保护：SCLK 高电平超过约 100µs 芯片会掉电（凭记忆，未核对数据手册），被中断或线程切换打断就可能触发。
+- `cs1237_init()` 写配置不检查结果，芯片不在也看不出来。
+
+**修改**
+
+- 等就绪改成等 200ms 并让出 CPU（`delay_ms`），初始化等 3000ms（板上实测上电后第一次就绪约 308ms）。
+- 接口统一返回 0 / -1（超时）/ -2（参数错误），数据走指针；`read_adc` 做 24 位符号扩展；`c1237_read_adc` 改名为 `cs1237_read_adc`。
+- 每个时钟脉冲高电平期间关中断（`rt_hw_interrupt_disable/enable`）。
+- `cs1237_init()` 写后读回比较，读回不一致或超时则 `init_ai` 不启动任务。
+- 新增 `cs1237_first_ready_ms()`、`cs1237_init_ms()` 诊断接口。
+
+**板上实测数据**：写配置后约 100ms 第一次就绪；转换周期 100ms；就绪后不读，DOUT 一直保持低电平（600ms 以上）；上电后第一次就绪约 308ms。
+
+**行为变化**：读寄存器和读数据不再有"0 表示失败"的歧义。
+
+**验证**：100 次读寄存器全部成功；开机初始化通过（首次就绪 308ms、初始化 616ms）；`ai_test` 连续三次全过。
+
+**待修改（已知限制）**：SCLK 高电平掉电门槛是凭记忆，需核对数据手册；选通后 500ms 不能缩短（浮空输入下满量程到零的台阶 300ms 时仍差 6.6 万码，400ms 才稳）。
+
+### 9.4 采集任务和诊断互相覆盖通道选通（663d47a）
+
+**问题**：`ai_test sel`、`ai_scan` 和采集任务同时操作 CD4051 地址线，读到的是别人的通道。
+
+**修改**：新增 `ai_hold(1/0)`，诊断命令先暂停任务再改选通；`ai_hold` 在任务没启动时不等待。
+
+**验证**：暂停后扫两遍，两遍一致；J-Link 读 GPIO 寄存器核对 8 个通道地址线。
+
+**未验证**：数值准确度（没有标准信号源，不知道板上贴的是电流型还是电压型前端）、拔掉 CS1237 时 init 是否报错、通道号与接线端子的对应。通道 0、1 浮空时稳定饱和，通道 2~7 约 -700 码，原因未知。
+
+---
+
+## 10. 串口
+
+### 10.1 接收缓冲溢出（7151d19）
+
+**问题**：旧 `serial_port_recv()` 每次 `rt_device_read(..., 2048)`，写进的是 `malloc(256)` 的业务口接收缓冲，循环还会累加，超过 256 字节就是堆溢出。
+
+**修改**：按剩余空间读；缓冲满了把后面的数据读走丢掉，标记超长帧、计数并返回错误；业务口 256 字节、上位机口 1300 字节。
+
+**验证**：`serial_test init` 和 `port1` 通过。**未验证**：超长帧丢帧（需要短接 TX/RX）、UART2 回环。
+
+### 10.2 配置口的槽位被覆盖（7151d19）
+
+**问题**：旧 `init_serial_port()` 把 `serial_port_cfg[option.serial_num]` 改成 230400。`serial_num = 1` 时这个槽位是第二路业务口的配置；`serial_num = 2` 时下标越界，写到 `network_cfg` 里。
+
+**修改**：上位机配置口用固定参数（115200 8N1），编号 `SERIAL_PORT_CONFIG = MAX_SERIAL_PORT_NUM`，**不进 `serial_port_cfg[]`**。
+
+**验证**：`serial_test` 显示端口编号和就绪状态；配置数组未被修改。
+
+### 10.3 串口名未初始化（7151d19）
+
+**问题**：旧代码里 `cnt` 既不是 0 也不是配置口时，`serial_name` 没有赋值，`rt_device_find` 用未初始化字符串。
+
+**修改**：板级 `board_uart` 用定长的设备名表（0=uart2、1=预留空、2=uart1），预留端口直接返回"板子上没有这个端口"。
+
+**验证**：`serial_test` 里预留端口被跳过。
+
+### 10.4 其他
+
+**问题**：每次循环 `malloc`；`deinit` 只释放、不置空；UART5 分支；帧间隔靠固定延时。
+
+**修改**：静态缓冲；去掉 `deinit`；删除 UART5 分支；帧间隔按波特率约 3.5 个字符时间（下限 2ms）；不用 RT-Thread，设备访问全部走 `board_uart`；`CFG_PORT_SHARE_CONSOLE = 1` 时调试期 UART1 留给控制台。
+
+**验证**：`serial_test`；编译 0 错误。
+
+**待确定**：正式版配置口和控制台的按键切换（3 秒内连按 3 次临时打开控制台、10 分钟自动回配置口、不保存；长按 5 秒松手恢复默认并重启）。方案已定，**未实现**。
+
+---
+
+## 11. UDP 配置通道和 e0 网络参数（ddf99ef）
+
+### 11.1 负返回值被当成超大长度
+
+**问题**：`udp_bll.c` 用 `uint16_t len = handle_config_tool(...)` 再接 `if(len <= 0)`。函数返回负数时变成 65535，随后从 2096 字节的缓冲里发出 65535 字节，**把内存内容发到网络上**。新的 `handle_config_tool` 遇到坏帧、CRC 错都返回负数，这个问题会频繁触发。
+
+**修改**：用 `int` 接收，负值表示这一帧不需要应答；静态收发缓冲。
+
+**验证**：UDP 联调里坏 CRC 帧无应答、越界请求回错误码，设备不死。
+
+### 11.2 发完应答立刻复位
+
+**问题**：`RESTART`、`RESTORE_DEFAULT` 在 `sendto` 之后马上 `rt_hw_cpu_reset()`，应答可能还没发出网口。
+
+**修改**：只有命令执行成功（应答 `STATUS == 0`）才复位，发完应答等 200ms，再通过 `sys_reset` 复位。
+
+**验证**：改 IP 后设备在新地址回来；恢复默认后设备自动复位回默认 IP。
+
+### 11.3 接收出错空转
+
+**问题**：`recvfrom` 失败就 `continue`，网卡掉线或 socket 失效时空转占满 CPU。
+
+**修改**：接收带超时，超时和出错分开；出错关闭 socket，等 2 秒再重开。
+
+**验证**：500 次单播请求全部应答，设备稳定。
+
+### 11.4 绑定方式
+
+**问题**：socket 只绑开机时 e0 的 IP，DHCP 没完成或 IP 变化后就收不到包；绑定具体 IP 时可能收不到 255.255.255.255 广播。
+
+**修改**：绑定 `INADDR_ANY` 并打开广播。
+
+**验证**：20 次广播全部应答。
+
+### 11.5 每包 malloc
+
+**问题**：每收一包 `malloc(2096)` 且不判空。
+
+**修改**：静态缓冲。
+
+**验证**：500 次请求后堆占用不变（36944）。
+
+### 11.6 配置里的网络参数没有生效
+
+**问题**：旧代码由 `base/eth.c` 的 `init_eth()` 把 `network_cfg`（静态 IP、掩码、网关、DNS、DHCP）设到 e0 上。这个文件按计划没有迁移，所以 e0 一直用编译时的 DHCP 设置，上位机改了 IP 重启也不生效。
+
+**修改**：新增 `applications/net/net_if.c`，开机把 `network_cfg` 应用到 e0：`auto_ip` 打开 DHCP，否则关闭 DHCP 后设静态四项；四项先全部解析，任何一项不合法都不改 e0。
+
+**验证**：`ifconfig` 显示 `DHCP_DISABLE`、192.168.1.100、网关 192.168.1.1；改 IP 提交并复位后新地址可达。
+
+**注意**：直连电脑、没有 DHCP 服务器时，打开 DHCP 的板子没有 IP，所以现场默认配置用静态 IP。
+
+**未验证**：上位机 WPF 界面本身（没人点按钮）、串口配置通道、4G 方向不会收到配置包（未实测）。
+
+---
+
+## 12. Modbus 从站和 TCP 服务（4d0e5d1 只做了原样导入，**待重写**）
+
+九个文件与 rtu_s 逐个 `cmp` 一致，暂不参与编译。下面是已分析的旧代码问题，重写时逐条处理（本节的条目修好后请改成「已修改」并补提交号）。
+
+### 12.1 mb_slave.c
+
+1. **地址越界读写。** 范围检查用寄存器地址，访问内存时又换成字节偏移 `holding_registers[addr * 2 - start]`，只有起始地址为 0 才碰巧正确；检查只看 `quantity`，不看请求帧实际长度。
+2. **读离散输入用错起始地址**：`mb_data` 里减的是 `start_input_registers_addr`，不是 `start_discrete_inputs_addr`。
+3. **写多个寄存器没有长度检查**：`memcpy(data, buffer + 7, quantity * 2)`，`data` 只有 256 字节，`quantity` 来自请求；也没有核对帧里的字节数字段。
+4. **读线圈、离散输入的缓冲只有 32 字节**，请求数量没有按协议限制（读位最多 2000、读寄存器最多 125）。
+5. `data[index] |= ...` 依赖缓冲预先清零。
+6. **每个功能码没有各自的最小长度检查**（RTU 只判 `length < 8`）。
+7. **TCP 把一个 `recv` 当成一个请求**，粘包、拆包都会因为长度字段不匹配被丢弃。
+8. **站号（从站地址）完全不检查**，总线上任何站号的请求都应答，多个从站会同时回话；广播地址也没有区分。
+9. 写线圈、写寄存器只写内存，由 `mb_slave_bll` 每 200ms 同步一次，DO 写入延迟最多 200ms；保持寄存器写进去没人用。
+10. **写多个线圈（0x0F）被注释掉**。
+11. 异常码靠 -1/-2/-3 约定，和 `mb_data` 的 -1 混用。
+12. **`init_mb_slave_bll` 的 `mb_table_t table` 是未初始化的局部变量**，只填了线圈、离散输入、输入寄存器三项，`start_holding_registers_addr` 和 `holding_registers_num` 是栈上垃圾。`init_modbus_slave` 用它 `malloc`/`memset`，可能分配巨大内存失败后对 NULL 操作，直接硬故障。
+13. `init_modbus_slave` 的 `malloc` 不判空；`mb_table` 是全局可改的结构，并且位置混在协议核心里。
+
+### 12.2 mb_slave_bll.c
+
+14. `read_pulse(i, &value)` 的类型不对（新接口是 `uint32_t *`），并且只取低 16 位写寄存器——**用户已决定脉冲改成 32 位**。
+15. 输入寄存器下标写死 `0x30 + i`，温度 32~47 没有实现。
+16. `last_do_status` 局部数组未初始化，靠 `cnt != 0` 绕开第一轮。
+17. 整张表每 200ms 由另一个线程同步，DO 写入最多延迟 200ms。
+
+### 12.3 tcp_server.c / tcp_server_bll.c
+
+18. **每个连接开一个线程，参数是栈上局部变量的地址**，`rt_thread_create` 之后立刻离开作用域，能读到正确参数只是运气。
+19. `handle_accept_tcp_server` 的参数其实是监听 socket，不是连接 socket；`exist` 从未置 true，**连接数上限根本不生效**，3 个以外的连接照样接入。
+20. 每个连接 `malloc` 两个 256 字节缓冲；`into`/`leave` 回调里 `tid` 比较和 `exist` 清理是空的。
+21. 只绑 e0 开机时的 IP。
+22. `recv` 出错的 `continue;;` 对 `EAGAIN` 空转。
+23. `delay_ms(5000)` 重试；`netdev_get_by_name` 失败就直接退出，线程不再复活。
+
+### 12.4 已确认的重写设计（尚未实现）
+
+- 协议核心重写成 PDU 处理函数（`mb_slave_pdu`），RTU 和 TCP 只负责各自的帧头尾；长度、范围、字节数检查只写一遍，严格按协议限制。
+- 用数据源回调替代 `mb_memory` 数组：读请求直接取最新值，写线圈直接驱动 DO（不再 200ms 同步）。
+- 补 0x0F 写多个线圈；RTU 按 `mb_serial_cfg[].slave.addr` 过滤站号，广播地址执行但不应答。
+- 返回码用枚举区分"帧不合法不应答"和"回异常码"。
+- **寄存器布局（已确认）**：线圈 0~31 = DO；离散输入 0~31 = DI；输入寄存器：AI 0~15（每路 2 个寄存器，32 位有符号，单位×1000，高字在前），温度 16~31（每路 2 个，暂无数据返回 0），脉冲 32~63（每路 2 个，32 位无符号）。上位机的 `ModbusBLL.FillRegList` / `IOStatusViewModel` 目前按旧布局（AI 0~31 单寄存器、温度 0x20~0x2F、脉冲 0x30~0x4F），要同步修改。
+- TCP 改成 `select` 单任务、按 MBAP 长度字段分帧（处理粘包拆包），最多 3 个连接，超出关闭新连接；绑定 `INADDR_ANY`。
+  **前置条件**：当前 `.config` 没有开 `RT_USING_POSIX_SELECT`，`select.c` 不在工程里，必须先打开该选项并重新生成工程（`RT_USING_POSIX_SELECT` 会自动选上 `RT_USING_POSIX_POLL`）。或者改为每连接一个线程并正确管理状态。
+- 串口从站部分放到串口业务线程重写时做。
+
+---
+
+## 13. 其他尚未迁移模块的已知问题（迁移时处理）
+
+- `base/eth.c` 的 `netdev_auto_change()`：每次进函数都强制把 `system_cfg.netdev_default` 改成 4G 优先（上位机配的以太网优先永远不生效）；"以太网不是默认网卡"的判断写成 `!memcmp(...)`（条件写反，应为 `memcmp(...) != 0`）；用 `memcmp` 比较整个结构体判断同一网卡（应比较指针）；`netdev_get_by_name()` 不判空。网卡策略重写时参考，不照搬。
+- `bll/idle_bll.c`：线程优先级 31，每 1 秒喂狗，对 1.6s 超时只有 0.6s 余量。迁移时改为各线程上报、全部正常才喂硬件狗，喂狗周期 300~500ms。
+- `protocol/proto_data.c` 的 `storage_proto_data()`：见 7.2。
+- `protocol/proto_data.c` 的 `ch_key`：`malloc(32)` 加 `%llx`，最长 42 字符，越界；已决定去掉，改为点位自带 key。
+- `iot_cloud/mqtt.c`：基于旧的 mqttclient 库，新工程用 coreMQTT，需要重写。
+- `bll/tcp_client_bll.c`、`base/tcp_client.c`：尚未迁移，未分析。
+- `config_tool` 的升级路径：见 5.1 遗留。
+- `base/cellular.c` 的两个问题（注册函数被注释、先赋值再判空）已在 e0/4G 阶段修掉。
+
+---
+
+## 14. 当前未验证项汇总
+
+- DS1302 备用电池断电保持（需断电几分钟）。
+- AI 数值准确度（没有标准信号源）；拔掉 CS1237 时 init 报错；通道号与接线端子对应。
+- UART2 回环、超长帧丢弃、上位机串口配置口。
+- 上位机 WPF 界面按钮（所有联调都是用上位机真实的通信类，但没有人点界面）。
+- coreMQTT 实际连 broker。
+- 串口配置口和按键切换（未实现）。
+- Modbus 从站和 TCP 服务（未重写）。
+- `board_wdt 0` 后约 1.6s 复位（当前物理 WDI 状态未复核）。
