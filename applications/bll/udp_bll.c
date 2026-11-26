@@ -1,63 +1,91 @@
 
-#include <stdio.h>
-#include <stdlib.h>
-
-#include <rtthread.h>
-#include <sys/socket.h>
+#include <stdint.h>
 
 #include "sys/log.h"
 #include "sys/delay_m.h"
+#include "sys/task.h"
+#include "sys/sys_reset.h"
 #include "config/config_tool.h"
-#include "base/udp_m.h"
+#include "net/net_if.h"
+#include "net/udp/udp_m.h"
 #include "udp_bll.h"
 
-static udp_mng_t tool_udp_mng;
-static rt_thread_t tool_tid;
-static void handle_udp_recv(udp_mng_t *udp_mng)
+#define UDP_TASK_STACK      2048
+#define UDP_TASK_PRIORITY   9
+#define UDP_RECV_TIMEOUT_MS 1000
+#define UDP_REOPEN_DELAY_MS 2000
+#define RESET_DELAY_MS      200     /* 应答发出网口需要的时间，复位前等一下 */
+
+/* 接收缓冲比最长的合法请求帧（525 字节）大，更长的包被截断后过不了校验。
+ * 缓冲是静态的，只有这一个任务使用 */
+static uint8_t rx_buf[CFG_TOOL_MAX_REPLY + 16];
+static uint8_t tx_buf[CFG_TOOL_MAX_REPLY + 16];
+
+/* 处理一包，返回 1 表示需要在发完应答后复位 */
+static int handle_packet(int sock, int len, const udp_m_peer_t *peer)
 {
-    if(udp_mng->listen_port == TOOL_LISTEN_PORT)
+    char ip[20];
+    int reply;
+
+    net_if_get_ip(ip, sizeof(ip));
+    reply = handle_config_tool(rx_buf, (uint16_t)len, tx_buf, sizeof(tx_buf), ip);
+    if(reply <= 0)
     {
-		udp_mng->send_buf = malloc(2096);
-        uint16_t len = handle_config_tool(
-            udp_mng->recv_buf, udp_mng->recv_len,
-            udp_mng->send_buf);
-        if(len <= 0) 
-		{
-			free(udp_mng->send_buf);
-			return;
-		}
-        udp_mng->send_len = len;
-        udp_send_fun(udp_mng);
-		free(udp_mng->send_buf);
-		
-		if(udp_mng->recv_buf[CMD] == RESTART ||
-			udp_mng->recv_buf[CMD] == RESTORE_DEFAULT)
-		{
-			rt_hw_cpu_reset();
-		}
+        /* 负数是这一帧不需要应答（不是完整帧、CRC 错），不能当长度用 */
+        return 0;
+    }
+    udp_m_send(sock, peer, tx_buf, reply);
+
+    /* 只有命令执行成功才复位，失败的应答 STATUS 为 0xFF */
+    if((rx_buf[CMD] == RESTART || rx_buf[CMD] == RESTORE_DEFAULT) && tx_buf[STATUS] == 0)
+    {
+        return 1;
+    }
+    return 0;
+}
+
+static void udp_task(void *arg)
+{
+    int sock = -1;
+
+    (void)arg;
+    while(1)
+    {
+        udp_m_peer_t peer;
+        int len;
+
+        if(sock < 0)
+        {
+            sock = udp_m_open(TOOL_LISTEN_PORT);
+            if(sock < 0)
+            {
+                delay_ms(UDP_REOPEN_DELAY_MS);
+                continue;
+            }
+        }
+        len = udp_m_recv(sock, rx_buf, sizeof(rx_buf), &peer, UDP_RECV_TIMEOUT_MS);
+        if(len == 0)
+        {
+            continue;
+        }
+        if(len < 0)
+        {
+            /* socket 出错：关掉重开，并且等一下，免得出错时空转占满 CPU */
+            LOG(ERR, "udp receive failed (%d), reopen\n", len);
+            udp_m_close(sock);
+            sock = -1;
+            delay_ms(UDP_REOPEN_DELAY_MS);
+            continue;
+        }
+        if(handle_packet(sock, len, &peer))
+        {
+            delay_ms(RESET_DELAY_MS);
+            sys_reset();
+        }
     }
 }
 
-void init_udp_bll()
+int init_udp_bll(void)
 {
-    udp_recv_callback = handle_udp_recv;
-
-    int sock = init_udp(TOOL_LISTEN_PORT);
-    tool_udp_mng.sock = sock;
-    tool_udp_mng.recv_buf = malloc(2096);
-    tool_tid = rt_thread_create("udp_recv", 
-        udp_receive_task, (void*)&tool_udp_mng, 2048, 9, 10);
-    if (tool_tid != RT_NULL)
-        rt_thread_startup(tool_tid);
-    delay_ms(50);
-}
-void deinit_udp_bll()
-{
-    if(tool_udp_mng.sock != 0)
-        closesocket(tool_udp_mng.sock);
-    free(tool_udp_mng.recv_buf);
-    if(tool_tid != RT_NULL)
-    {
-        rt_thread_delete(tool_tid);
-    }
+    return task_create("udp", udp_task, NULL, UDP_TASK_STACK, UDP_TASK_PRIORITY);
 }

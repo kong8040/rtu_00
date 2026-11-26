@@ -1,9 +1,7 @@
 from building import *
 
 cwd = GetCurrentDir()
-# udp_m 是 rtu_s 原样导入，引用路径 base/udp_m.h 和 netdev 还没按新的分层调整，
-# 重写时再加入编译
-src = []
+src = ['udp_m.c']
 path = [cwd]
 
 group = DefineGroup('net', src, depend = [''], CPPPATH = path)

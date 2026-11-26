@@ -5,6 +5,8 @@
 #include "config/config.h"
 #include "base/io.h"
 #include "base/ai.h"
+#include "net/net_if.h"
+#include "bll/udp_bll.h"
 #include "board_gpio.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
@@ -44,6 +46,18 @@ int main(void)
     if(ret != 0)
     {
         LOG(ERR, "init_ai failed (%d)\n", ret);
+    }
+
+    ret = net_if_init();
+    if(ret != 0)
+    {
+        LOG(ERR, "net_if_init failed (%d)\n", ret);
+    }
+
+    ret = init_udp_bll();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_udp_bll failed (%d)\n", ret);
     }
 
     /* 其它模块（串口、协议、网络、MQTT 等）随后分批迁移，在这里按顺序加入 */

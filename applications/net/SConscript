@@ -1,10 +1,11 @@
 from building import *
 import os
 
-# 网络相关的应用层代码：MQTT 传输层、网络出口验证工具。
-# 它们建立在 socket 之上，不直接碰硬件，网卡驱动（以太网、4G）在 board 下
+# 网络相关的应用层代码：e0 地址管理、UDP 封装、MQTT 传输层、网络出口验证工具。
+# 它们建立在 socket 和 netdev 之上，不直接碰硬件，网卡驱动（以太网、4G）在 board 下
 cwd = GetCurrentDir()
-group = []
+src = Glob('*.c')
+group = DefineGroup('net', src, depend = [''], CPPPATH = [cwd])
 
 for item in os.listdir(cwd):
     if os.path.isfile(os.path.join(cwd, item, 'SConscript')):
