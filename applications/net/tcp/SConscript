@@ -1,8 +1,8 @@
 from building import *
 
 cwd = GetCurrentDir()
-# tcp_server.c：单任务非阻塞轮询的通用 TCP 服务
-src = ['tcp_server.c']
+# tcp_server.c：单任务轮询的通用 TCP 服务；tcp_client.c：单连接 TCP 客户端，供 Modbus TCP 主站使用
+src = ['tcp_server.c', 'tcp_client.c']
 path = [cwd]
 
 group = DefineGroup('net', src, depend = [''], CPPPATH = path)

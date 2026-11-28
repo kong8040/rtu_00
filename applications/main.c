@@ -11,6 +11,7 @@
 #include "bll/serial_port_bll.h"
 #include "bll/mqtt_bll.h"
 #include "bll/condition_control.h"
+#include "bll/mb_master_bll.h"
 #include "bll/idle_bll.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
@@ -90,6 +91,13 @@ int main(void)
     if(ret != 0)
     {
         LOG(ERR, "init_condition_control failed (%d)\n", ret);
+    }
+
+    /* Modbus TCP 主站：配置里没有启用时直接返回 0，同样要在空闲任务之前创建，让它先注册软件看门狗 */
+    ret = init_mb_master_bll();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_mb_master_bll failed (%d)\n", ret);
     }
 
     /* 空闲任务：软件看门狗检查、喂硬件狗、运行灯、按键、定时重启。

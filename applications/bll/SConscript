@@ -2,7 +2,7 @@ from building import *
 
 cwd = GetCurrentDir()
 # bll：业务逻辑层，把 base、protocol、config 串起来。
-src = ['udp_bll.c', 'mb_slave_bll.c', 'tcp_server_bll.c', 'serial_port_bll.c', 'idle_bll.c', 'mqtt_bll.c', 'condition_control.c']
+src = ['udp_bll.c', 'mb_slave_bll.c', 'tcp_server_bll.c', 'serial_port_bll.c', 'idle_bll.c', 'mqtt_bll.c', 'condition_control.c', 'mb_master_bll.c']
 CPPPATH = [cwd]
 
 group = DefineGroup('bll', src, depend = [''], CPPPATH = CPPPATH)

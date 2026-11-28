@@ -938,12 +938,22 @@
 - 未验证：网络。测试时板子 e0 为 `LINK_DOWN`，电脑以太网口也没有 192.168.1.208，网线或电脑网口状态待查，ping 结果无效。
 - 上位机 `ConfigData.cs` 尚未同步，旧上位机连新固件会错位。
 
-**进度（mb_master 逻辑层，未提交）**
+**进度（mb_master 逻辑层，已提交 0a360ee）**
 
 - 新增 `protocol/modbus/mb_master.c/.h`（纯逻辑，不碰网络和系统，静态数组，不再 malloc）：帧划分、取值换算、TCP（MBAP）读写请求组包、应答解析；`mb_master_test.c` 是 msh 自测命令 `mb_master_test`，已加入 `protocol/modbus/SConscript`。
 - 修掉的旧问题：帧划分不再使用未初始化的 frame，帧数有上限并判越界；一帧最多 125 个寄存器（位点 2000 位），不再按 32 个点；读应答核对 MBAP 长度、协议标识、事务号、单元标识、功能码和字节数；写应答不再比较前 12 字节，改为核对事务号、单元、功能码并比对回显的地址和值或数量，写多寄存器不再总判失败；写值先除以 ratio 再编码，超出类型范围返回错误，不再写出未初始化的数据。
 - **行为变化**：暂不支持字符串、WORD_BIT、8 位整型点位，划分时跳过并记日志；同一帧内允许混合位宽（地址连续、设备号和功能码相同即可）；ratio 不是 0 或 1 时，整型点位入池类型改为 DOUBLE，浮点型保持原类型，ratio 为 0 按 1 处理；字节序固定大端 ABCD；功能码 2、4 的点位只读，写请求返回错误。
 - 验证（板上）：Keil 0 错误、11 个警告，警告数不变；`mb_master_test` 全部 PASS，覆盖帧划分（连续合并、地址断开、设备号不同、位点、125 上限、不支持点位跳过、帧数上限）、取值换算（16/32 位、浮点、ratio、位点、数据不足）、读请求字节、读应答各类错误码、写请求字节（0x05、0x06、0x10）、值越界、只读功能码、写应答核对。
 - 未验证：与真实从站的收发（收发任务还没写）；64 位类型点位只测了划分，没测取值和写入；功能码 0x0F 多线圈写（本版只用 0x05）。
+
+**进度（TCP 客户端、主站业务线程，已写完、编译通过，未上板，未提交）**
+
+- 新增 `net/tcp/tcp_client.c/.h`：单连接、静态缓冲，不 malloc；超时用 `SO_RCVTIMEO`、`SO_SNDTIMEO` 配 `timeval`（旧代码传的是 int）；接收按 `sys_tick_ms` 计总超时，并用 `mb_tcp_frame_len` 分帧；连接失败只返回错误，不再 `goto` 无限重试；发请求前 `tcp_client_flush` 丢掉超时后迟到的应答；不再有释放后使用。
+- 新增 `bll/mb_master_bll.c/.h`：单任务，栈 4096，优先级 10，每圈和每个等待步长上报软件看门狗；断线按 2 秒起步、30 秒封顶退避重连；读失败只把本帧点位标为无效并保留旧值，连续 3 次超时才主动重连；事务号每次请求递增；点位自带 key（`0.<设备号>.<地址>.<功能码>` 十六进制）注册进数据池，入池类型用 `mb_master_out_type`；`main` 里补了 `pool_init`（在 `init_mb_master_bll` 内调用）并在条件控制之后、空闲任务之前接入。
+- 云端下行：通过 `things_set_ext_handler` 按 tag 找点位；回调运行在 mqtt 任务里，不直接收发 socket，放进单槽待写缓冲（`MB_DATA_MUTEX` 保护），由主站任务取走执行。**限制**：只有一个槽，上一个还没发出就来新的会被丢弃并记日志；断线时待写请求作废。
+- **行为变化**：`enable` 为 false 或没有可用点位时不建任务；TCP 主站的 IP、端口、轮询间隔、超时全部来自配置，不再硬编码。
+- 编译：Keil 0 错误、11 个警告，警告数不变。
+- 配置字段偏移（armclang `offsetof` 读出，测试时用 J-Link 在 RAM 里写）：`mb_tcp_cfg_t`：enable +0、ip +1、port +24、polling_interval +28、timeout +32、registers +36；`register_cfg_t`（48 字节）：enable +0、device_id +4、addr +12、reg_type +20、data_type +21、ratio +24、tag +30。
+- 未验证：全部收发路径。测试时板子 e0 为 `LINK_DOWN`，电脑以太网口状态为 Disconnected，需要先恢复网线。验证用本机 Modbus TCP 从站 `D:/code/rtu/mqtt_tools/mini_mb_slave.py`（仓库外，不入库）。
 
 **验证**：待补。
