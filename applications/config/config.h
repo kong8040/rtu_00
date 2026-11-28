@@ -145,11 +145,12 @@ typedef struct
 }ai_cfg_t;
 extern ai_cfg_t ai_cfg;
 
-typedef struct 
+/* Modbus TCP 从站：本机监听的端口 */
+typedef struct
 {
     int port;
-}mb_tcp_cfg_t;
-extern mb_tcp_cfg_t mb_tcp_cfg;
+}tcp_slave_cfg_t;
+extern tcp_slave_cfg_t tcp_slave_cfg;
 
 typedef struct 
 {
@@ -184,6 +185,16 @@ typedef struct
     master_cfg_t master;
 }mb_serial_cfg_t;
 extern mb_serial_cfg_t mb_serial_cfg[];
+
+/* Modbus TCP 主站：本机主动连接的从站地址，轮询间隔、超时和点位表与串口主站共用 master_cfg_t */
+typedef struct
+{
+    bool enable;
+    char ip[20];
+    int port;
+    master_cfg_t master;
+}mb_tcp_cfg_t;
+extern mb_tcp_cfg_t mb_tcp_cfg;
 
 typedef struct
 {    
@@ -277,19 +288,20 @@ typedef struct
     di_cfg_t di_cfg;
     do_cfg_t do_cfg;
     ai_cfg_t ai_cfg;
-    mb_tcp_cfg_t mb_tcp_cfg;
+    tcp_slave_cfg_t tcp_slave_cfg;
     mb_serial_cfg_t mb_serial_cfg[MAX_SERIAL_PORT_NUM];
+    mb_tcp_cfg_t mb_tcp_cfg;
     mqtt_cfg_t mqtt_cfg;
     condition_cfg_t condition_cfg;
     system_cfg_t system_cfg;
 }config_blob_t;
 
-#define CFG_VER     1       /* config_blob_t 的版本 */
+#define CFG_VER     2       /* config_blob_t 的版本，开发期每次改结构都要递增 */
 #define OPT_VER     1       /* option_t 的版本 */
 
 /* 编译期断言：结构体大小变化时编译失败，提醒同步上位机并递增版本号 */
 #define CFG_STATIC_ASSERT(name, cond)   typedef char cfg_assert_##name[(cond) ? 1 : -1]
-CFG_STATIC_ASSERT(blob_size, sizeof(config_blob_t) == 4868);
+CFG_STATIC_ASSERT(blob_size, sizeof(config_blob_t) == 6824);
 CFG_STATIC_ASSERT(opt_size, sizeof(option_t) == 9);
 
 /*

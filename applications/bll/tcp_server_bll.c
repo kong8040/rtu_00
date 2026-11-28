@@ -19,13 +19,13 @@ int init_tcp_server_bll(void)
 {
     tcp_server_cfg_t c;
 
-    if(mb_tcp_cfg.port <= 0 || mb_tcp_cfg.port > 65535)
+    if(tcp_slave_cfg.port <= 0 || tcp_slave_cfg.port > 65535)
     {
-        LOG(ERR, "modbus tcp port %d illegal\n", mb_tcp_cfg.port);
+        LOG(ERR, "modbus tcp port %d illegal\n", tcp_slave_cfg.port);
         return -1;
     }
     slave_ops = mb_slave_bll_ops();
-    c.port = (uint16_t)mb_tcp_cfg.port;
+    c.port = (uint16_t)tcp_slave_cfg.port;
     c.frame_len = mb_tcp_frame_len;
     c.handle = handle_frame;
     return tcp_server_start(&c);

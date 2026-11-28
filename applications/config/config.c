@@ -22,8 +22,9 @@ apn_cfg_t apn_cfg;
 di_cfg_t di_cfg;
 do_cfg_t do_cfg;
 ai_cfg_t ai_cfg;
-mb_tcp_cfg_t mb_tcp_cfg;
+tcp_slave_cfg_t tcp_slave_cfg;
 mb_serial_cfg_t mb_serial_cfg[MAX_SERIAL_PORT_NUM];
+mb_tcp_cfg_t mb_tcp_cfg;
 mqtt_cfg_t mqtt_cfg;
 condition_cfg_t condition_cfg;
 system_cfg_t system_cfg;
@@ -81,7 +82,12 @@ void config_default(config_blob_t *b)
         b->ai_cfg.offset[i] = 0;
     }
 
+    b->tcp_slave_cfg.port = 502;
+    /* TCP 主站默认关闭；其它字段在 memset 清零之后只补非零的默认值 */
+    b->mb_tcp_cfg.enable = false;
     b->mb_tcp_cfg.port = 502;
+    b->mb_tcp_cfg.master.polling_interval = 1000;
+    b->mb_tcp_cfg.master.timeout = 1000;
     for(i = 0; i < MAX_SERIAL_PORT_NUM; i++)
     {
         b->mb_serial_cfg[i].mode = SLAVE_MODE;
@@ -190,7 +196,18 @@ int config_validate(config_blob_t *b)
         if(is_nan(b->ai_cfg.slope[i]) || is_nan(b->ai_cfg.offset[i])) return -5;
     }
 
-    if(b->mb_tcp_cfg.port < 1 || b->mb_tcp_cfg.port > 65535) return -6;
+    if(b->tcp_slave_cfg.port < 1 || b->tcp_slave_cfg.port > 65535) return -6;
+
+    /* TCP 主站：不启用时不检查地址和时间，启用才要求合法 */
+    fix_bool(&b->mb_tcp_cfg.enable);
+    fix_str(b->mb_tcp_cfg.ip, sizeof(b->mb_tcp_cfg.ip));
+    if(b->mb_tcp_cfg.enable)
+    {
+        if(b->mb_tcp_cfg.ip[0] == '\0') return -7;
+        if(b->mb_tcp_cfg.port < 1 || b->mb_tcp_cfg.port > 65535) return -7;
+        if(b->mb_tcp_cfg.master.polling_interval < 200) return -7;
+        if(b->mb_tcp_cfg.master.timeout < 100) return -7;
+    }
 
     for(i = 0; i < MAX_SERIAL_PORT_NUM; i++)
     {
@@ -266,8 +283,9 @@ void config_apply(const config_blob_t *b)
     di_cfg = b->di_cfg;
     do_cfg = b->do_cfg;
     ai_cfg = b->ai_cfg;
-    mb_tcp_cfg = b->mb_tcp_cfg;
+    tcp_slave_cfg = b->tcp_slave_cfg;
     memcpy(mb_serial_cfg, b->mb_serial_cfg, sizeof(mb_serial_cfg));
+    mb_tcp_cfg = b->mb_tcp_cfg;
     mqtt_cfg = b->mqtt_cfg;
     condition_cfg = b->condition_cfg;
     system_cfg = b->system_cfg;
@@ -284,8 +302,9 @@ void config_collect(config_blob_t *b)
     b->di_cfg = di_cfg;
     b->do_cfg = do_cfg;
     b->ai_cfg = ai_cfg;
-    b->mb_tcp_cfg = mb_tcp_cfg;
+    b->tcp_slave_cfg = tcp_slave_cfg;
     memcpy(b->mb_serial_cfg, mb_serial_cfg, sizeof(mb_serial_cfg));
+    b->mb_tcp_cfg = mb_tcp_cfg;
     b->mqtt_cfg = mqtt_cfg;
     b->condition_cfg = condition_cfg;
     b->system_cfg = system_cfg;
