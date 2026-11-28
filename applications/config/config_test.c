@@ -81,31 +81,38 @@ static int store_test(void)
 
 static int validate_test(void)
 {
-    static config_blob_t b;
+    /* config_blob_t 有 6824 字节，用堆临时申请，不占静态内存（堆很紧，见 fix-log 第 18 节） */
+    config_blob_t *b = (config_blob_t *)rt_malloc(sizeof(config_blob_t));
     uint8_t raw = 2;
     option_t o;
     int pass = 1;
 
-    config_default(&b);
-    pass &= check("default config is valid", config_validate(&b) == 0);
-    pass &= check("default edge is FALLING", b.di_cfg.edge_trigger == FALLING && b.di_cfg.anti_shake_time == 10);
+    if(b == NULL)
+    {
+        rt_kprintf("  validate_test: no memory\n");
+        return 0;
+    }
+    config_default(b);
+    pass &= check("default config is valid", config_validate(b) == 0);
+    pass &= check("default edge is FALLING", b->di_cfg.edge_trigger == FALLING && b->di_cfg.anti_shake_time == 10);
 
-    b.serial_port_cfg[0].baud_rate = 0;
-    pass &= check("baud rate 0 rejected", config_validate(&b) == -1);
-    config_default(&b);
+    b->serial_port_cfg[0].baud_rate = 0;
+    pass &= check("baud rate 0 rejected", config_validate(b) == -1);
+    config_default(b);
 
-    b.mqtt_cfg.upload_cycle = 0;
-    pass &= check("upload cycle 0 rejected", config_validate(&b) == -8);
-    config_default(&b);
+    b->mqtt_cfg.upload_cycle = 0;
+    pass &= check("upload cycle 0 rejected", config_validate(b) == -8);
+    config_default(b);
 
-    memset(b.machine_cfg.device_name, 'x', sizeof(b.machine_cfg.device_name));
+    memset(b->machine_cfg.device_name, 'x', sizeof(b->machine_cfg.device_name));
     pass &= check("missing terminator is fixed",
-                  config_validate(&b) == 0 &&
-                  b.machine_cfg.device_name[sizeof(b.machine_cfg.device_name) - 1] == '\0');
-    config_default(&b);
+                  config_validate(b) == 0 &&
+                  b->machine_cfg.device_name[sizeof(b->machine_cfg.device_name) - 1] == '\0');
+    config_default(b);
 
-    memcpy(&b.di_cfg.pulse_mode, &raw, 1);
-    pass &= check("bool 2 is normalised to 1", config_validate(&b) == 0 && b.di_cfg.pulse_mode == true);
+    memcpy(&b->di_cfg.pulse_mode, &raw, 1);
+    pass &= check("bool 2 is normalised to 1", config_validate(b) == 0 && b->di_cfg.pulse_mode == true);
+    rt_free(b);
 
     option_default(&o);
     pass &= check("default option is valid", option_validate(&o) == 0);

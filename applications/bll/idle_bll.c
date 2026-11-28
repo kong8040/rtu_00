@@ -16,7 +16,7 @@
 #include "board_wdt.h"
 #include "idle_bll.h"
 
-#define IDLE_TASK_STACK         2048
+#define IDLE_TASK_STACK         1024
 #define IDLE_TASK_PRIORITY      25      /* 比业务任务低：业务任务把它饿住，硬件狗就会复位 */
 #define IDLE_LOOP_MS            250     /* 一圈的时间，也是喂硬件狗的周期 */
 #define LED_TOGGLE_LOOPS        2       /* 每 2 圈（500ms）翻转一次运行灯，1Hz 闪烁 */

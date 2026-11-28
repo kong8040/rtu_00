@@ -13,7 +13,7 @@
 #include "base/soft_wdg.h"
 #include "condition_control.h"
 
-#define COND_TASK_STACK     2048
+#define COND_TASK_STACK     1024
 #define COND_TASK_PRIORITY  10
 #define COND_LOOP_MS        100
 

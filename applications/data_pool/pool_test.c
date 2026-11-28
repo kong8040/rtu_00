@@ -142,3 +142,53 @@ int pool_test(int argc, char **argv)
     return pass ? 0 : -1;
 }
 MSH_CMD_EXPORT(pool_test, run the data_pool self-test);
+
+/* pool_dump：遍历数据池，打印每个点的 key、tag、状态和值。只读，浮点按 x1000 的整数打印 */
+static int dump_cb(const pool_item_t *it, void *arg)
+{
+    const data_t *v = &it->value;
+    long long n = 0;
+
+    (void)arg;
+    switch(v->type)
+    {
+    case BOOL_TYPE:   n = v->n_data.bool_data; break;
+    case UINT16_TYPE: n = v->n_data.u16_data; break;
+    case INT16_TYPE:  n = v->n_data.i16_data; break;
+    case UINT32_TYPE: n = v->n_data.u32_data; break;
+    case INT32_TYPE:  n = v->n_data.i32_data; break;
+    case FLOAT_TYPE:  n = (long long)(v->n_data.float_data * 1000.0f); break;
+    case DOUBLE_TYPE: n = (long long)(v->n_data.double_data * 1000.0); break;
+    default: break;
+    }
+    rt_kprintf("  %-14s tag=%-8s state=%d type=%d value=%d%s\n", it->key, it->tag, it->state, v->type, (int)n,
+               (v->type == FLOAT_TYPE || v->type == DOUBLE_TYPE) ? " (x1000)" : "");
+    return 0;
+}
+
+static void pool_dump(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    rt_kprintf("pool points: %d\n", pool_count());
+    pool_foreach(POOL_ANY_CH, POOL_ANY_DEV, dump_cb, NULL);
+}
+MSH_CMD_EXPORT(pool_dump, dump all data pool points);
+
+/* master_write <tag> <值>：走和云端下行相同的路径（things_handle_push），用来验证主站点位的下行写入 */
+#include "iot_cloud/things_cloud.h"
+static void master_write(int argc, char **argv)
+{
+    char json[64];
+    int n;
+
+    if(argc < 3)
+    {
+        rt_kprintf("usage: master_write <tag> <value>\n");
+        return;
+    }
+    rt_snprintf(json, sizeof(json), "{\"%s\":%s}", argv[1], argv[2]);
+    n = things_handle_push(json, (int)rt_strlen(json));
+    rt_kprintf("things_handle_push(%s) = %d\n", json, n);
+}
+MSH_CMD_EXPORT(master_write, push a cloud write to a master point: master_write <tag> <value>);

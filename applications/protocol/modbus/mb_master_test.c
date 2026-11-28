@@ -10,7 +10,8 @@
  * 覆盖帧划分、取值换算、读写请求组包、应答解析。不碰网络和 Flash。
  */
 
-static register_cfg_t regs[MAX_REG_NUM];
+/* 寄存器表约 1.9KB，由 mb_master_test 申请、用完释放，不占静态内存 */
+static register_cfg_t *regs;
 static mb_poll_t plan[MB_MASTER_MAX_FRAMES];
 static uint8_t wbuf[MB_MASTER_WRITE_SIZE];
 
@@ -41,7 +42,7 @@ static int test_plan(void)
     int pass = 1, n, i;
 
     rt_kprintf("plan:\n");
-    memset(regs, 0, sizeof(regs));
+    memset(regs, 0, sizeof(register_cfg_t) * MAX_REG_NUM);
     set_reg(&regs[0], 1, 3, 0, UINT16_TYPE, 1);
     set_reg(&regs[1], 1, 3, 1, INT16_TYPE, 1);
     set_reg(&regs[2], 1, 3, 2, FLOAT_TYPE, 1);
@@ -61,7 +62,7 @@ static int test_plan(void)
     pass &= check("f3 coils addr0 count2 points2", plan[3].func == 1 && plan[3].addr == 0 && plan[3].count == 2 && plan[3].points == 2);
 
     /* 40 个 DOUBLE（每个 4 个寄存器），一帧最多 125 个寄存器：31 个点 124 个寄存器，剩下 9 个点 */
-    memset(regs, 0, sizeof(regs));
+    memset(regs, 0, sizeof(register_cfg_t) * MAX_REG_NUM);
     for(i = 0; i < MAX_REG_NUM; i++)
     {
         set_reg(&regs[i], 1, 3, (uint16_t)(i * 4), DOUBLE_TYPE, 1);
@@ -72,7 +73,7 @@ static int test_plan(void)
     pass &= check("125 limit: f1 addr124 count36 first31", plan[1].addr == 124 && plan[1].count == 36 && plan[1].first == 31 && plan[1].points == 9);
 
     /* 不支持的点位跳过，并且后面的点另起一帧 */
-    memset(regs, 0, sizeof(regs));
+    memset(regs, 0, sizeof(register_cfg_t) * MAX_REG_NUM);
     set_reg(&regs[0], 1, 3, 0, UINT16_TYPE, 1);
     set_reg(&regs[1], 1, 3, 1, UINT8_TYPE, 1);
     set_reg(&regs[2], 1, 3, 1, UINT16_TYPE, 1);
@@ -226,10 +227,18 @@ static void mb_master_test(int argc, char **argv)
 
     (void)argc;
     (void)argv;
+    regs = (register_cfg_t *)rt_malloc(sizeof(register_cfg_t) * MAX_REG_NUM);
+    if(regs == NULL)
+    {
+        rt_kprintf("mb_master_test: no memory\n");
+        return;
+    }
     pass &= test_plan();
     pass &= test_extract();
     pass &= test_read_frame();
     pass &= test_write();
+    rt_free(regs);
+    regs = NULL;
     rt_kprintf("mb_master_test: %s\n", pass ? "ALL PASS" : "FAILED");
 }
 MSH_CMD_EXPORT(mb_master_test, Modbus master logic self test);

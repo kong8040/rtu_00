@@ -18,7 +18,7 @@
 #include "iot_cloud/things_cloud.h"
 #include "mb_master_bll.h"
 
-#define MBM_TASK_STACK          4096
+#define MBM_TASK_STACK          2048
 #define MBM_TASK_PRIORITY       10
 #define CONNECT_TIMEOUT_MS      3000
 #define RETRY_MIN_MS            2000

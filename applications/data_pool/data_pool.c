@@ -199,8 +199,9 @@ static int point_state(const pool_point_t *p, uint32_t now_ms)
     {
         return POOL_INVALID;
     }
-    /* 无符号相减，32 位回绕不影响结果 */
-    if((uint32_t)(now_ms - p->tick) > (uint32_t)POOL_EXPIRE_SEC * 1000U)
+    /* 有符号相减，32 位回绕不影响结果。now_ms 是加锁之前取的，期间别的线程可能刚写入，
+     * tick 会比 now_ms 新，差值为负，不能算过期 */
+    if((int32_t)(now_ms - p->tick) > (int32_t)((uint32_t)POOL_EXPIRE_SEC * 1000U))
     {
         return POOL_EXPIRED;
     }

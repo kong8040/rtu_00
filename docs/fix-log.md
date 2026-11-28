@@ -890,7 +890,7 @@
 
 ---
 
-## 18. Modbus 主站（先做 TCP 主站）（进行中：配置 85d1b40 已提交，mb_master 逻辑层板上自测通过，收发、入池、下行、数据池上传待做）
+## 18. Modbus 主站（先做 TCP 主站）（进行中：TCP 主站收发、入池、下行写入已用本机从站板上验证；数据池上传、串口主站待做；堆内存很紧）
 
 本节先做 TCP 主站。串口主站要等 UART2 接线才能测，排在后面。
 
@@ -956,4 +956,42 @@
 - 配置字段偏移（armclang `offsetof` 读出，测试时用 J-Link 在 RAM 里写）：`mb_tcp_cfg_t`：enable +0、ip +1、port +24、polling_interval +28、timeout +32、registers +36；`register_cfg_t`（48 字节）：enable +0、device_id +4、addr +12、reg_type +20、data_type +21、ratio +24、tag +30。
 - 未验证：全部收发路径。测试时板子 e0 为 `LINK_DOWN`，电脑以太网口状态为 Disconnected，需要先恢复网线。验证用本机 Modbus TCP 从站 `D:/code/rtu/mqtt_tools/mini_mb_slave.py`（仓库外，不入库）。
 
-**验证**：待补。
+**发现的问题：堆内存不足（978af3a 之后板上实测，修复中）**
+
+- 现象：开机后 `free` 显示 total 45360、used 41032、maximum 44344、available 4328；`ps` 里没有 `idle_bll`、`cond`、`mb_master`；启动日志出现 `init_condition_control failed (-2)`、`init_idle_bll failed (-2)`，主站 5 个点位注册也返回 -2（内存不足）。
+- 后果：空闲任务没有建出来，软件看门狗和应用接管硬件狗都没有生效，只剩开机时的 300ms 硬件定时器在喂狗（任务创建失败时没有停掉它，所以板子不会被看门狗复位）；条件控制也没有运行。
+- 漏查：提交 978af3a 之前只看了编译和 `cfg_test`，没有看 `ps` 和 `free`，提交信息里也没有写。
+- 数据：ZI-data 由 f88aee3 时的 71784 涨到 84512。符号表里的静态大户：lwIP `memp_memory_PBUF_POOL` 25731、`validate_test.b` 6824（`cfg_test` 的静态副本，随 `config_blob_t` 增大）、`staging` 6824、`mb_serial_cfg` 3880、`mb_tcp_cfg` 1956、`mb_master_test` 的 `regs` 1920。其中测试用的静态缓冲约 8.7KB 是我加的。lwIP 配置不是本次引入，没有改。
+- 修改（计划）：`cfg_test` 的 `validate_test`、`mb_master_test` 的寄存器表改为测试命令执行时 `rt_malloc`、用完 `rt_free`，不改功能代码；改完重新量 `free` 和 `ps`。是否够用未知；不够的话要动 lwIP 的 PBUF 池等配置，由用户决定。
+- 实测（测试缓冲移到堆之后）：ZI-data 由 84512 降到 75776，`free` 为 total 54096、used 47240、available 6856，idle_bll 和 cond 已建出；但启用主站后 `init_mb_master_bll` 仍返回 -2：配置读回正确、5 个点位注册通过，失败在 `task_create`，此时 used 49192、maximum 52808、available 4904。推断是堆里没有 4096 字节栈加线程控制块的连续空闲块（碎片情况未验证）。`ps` 里已有线程栈使用率最高 35%（tcp_srv，栈 2048），所以主站任务栈改为 2048（行为不变），改完用 `ps` 看实际使用率；mqtt 任务栈 4096 还没实测，启用 mqtt 时同样可能建不出来。
+- 实测（主站栈改 2048 后）：主站任务建出来了（栈使用率 36%），按 2、4、8 秒退避后连上本机从站，从站日志里 3 帧读请求（功能码 3、4、1）循环出现；但这时 `init_idle_bll` 又返回 -2（`ps` 里没有 `idle_bll`），`free` 为 used 49440、available 4656，空闲任务建不出来，软件看门狗和硬件狗接管再次失效。`ps` 里 cond 使用率 12%、serial 9%，空闲任务此前实测 9%，栈都有富余，所以 `idle_bll`、`cond` 的栈由 2048 降到 1024（旧代码空闲任务栈本来就是 1024，行为不变）。
+- 发现的问题（data_pool 竞态，读代码确认）：`pool_get`、`pool_foreach` 在加锁之前先取 `now_ms`，期间主站任务刚写入的点位 `tick` 比 `now_ms` 新，无符号相减得到极大值，被误判为 `POOL_EXPIRED`。板上现象：延迟故障撤销后的一次 `pool_dump` 里 `flt` 点位状态为 -7，距上次更新只有几秒，下一次转储恢复正常。修改：`point_state` 改为有符号比较，差值为负不算过期，超过 120 秒才过期的行为不变。验证（板上）：`pool_test` 全部通过（37 项）；主站运行中连续 60 次 `pool_dump`，共 300 个点位读数全部 `state=0`，没有再出现 -7。局限：这个竞态是偶发的，修复前只在故障撤销后的那一次转储里见到一次，没有稳定复现，所以只能说明修复后没有再出现，不能证明已根除。
+- 新增的测试命令（在 `data_pool/pool_test.c`）：`pool_dump`（只读，遍历数据池打印点位，浮点按 x1000 的整数打印）、`master_write <tag> <值>`（拼成 `{"tag":值}` 交给 `things_handle_push`，和云端下行走同一条路径，不经过 MQTT）。
+- 验证：见下面「验证」一节。
+
+**验证（TCP 主站，板上，Keil 0 错误、11 个警告）**
+
+测试环境：板子直连电脑，从站是本机的 Modbus TCP 从站 `D:/code/rtu/mqtt_tools/mini_mb_slave.py`（仓库外，不入库，可注入异常码、应答延迟、断开连接）。板子复位后用 J-Link 停在 `init_mb_master_bll` 入口，只在 RAM 里写 `mb_tcp_cfg`（5 个点位，连 192.168.1.208:502，轮询间隔 200ms，超时 500ms），Flash 没有动。
+
+- 连接和退避：以太网刚起来时前三次连接失败，按 2、4、8 秒退避，第四次连上，任务没有卡死。
+- 帧划分和轮询：从站日志里 3 帧读请求循环出现（功能码 3 地址 0 数量 3；功能码 4 地址 0 数量 2；功能码 1 地址 1 数量 1），符合划分结果。
+- 入池：5 个点位 key 为 `0.<设备号>.<地址>.<功能码>`，类型和值都对：UINT16=258、INT16=-2、FLOAT=1.5、BOOL=1；ratio 0.1 的点位入池类型变为 DOUBLE，值 409.8。
+- 下行写入（经 `things_handle_push`）：u16=300 写成 0x012C，i16=-5 写成 0xFFFB，scaled=50 除以 ratio 后写成 0x01F4，线圈写 0；下一轮轮询读回的池值和写入值一致。
+- 被拒绝的下行：只读点位返回 -2，值超出类型范围返回 -3，不存在的 tag 记日志忽略，非法 JSON 返回 -2；这几种都没有发出请求。
+- 故障注入：从站回异常码 2 时，点位状态变为无效（-6）并保留旧值，撤销后恢复；应答延迟 2000ms（超过 500ms 超时）时，连续 3 次超时后主动重连，撤销延迟后恢复；从站主动断开连接后，约 2 秒内自动重连并恢复轮询。
+- 内存：反复重连后 `free` 的 used 始终是 49632，没有看到泄漏。
+
+**第 18 节过程中发现并处理的问题**
+
+- 堆内存不足：起因是 `config_blob_t` 增大和我加的测试静态缓冲。`cfg_test` 的 `validate_test` 和 `mb_master_test` 的寄存器表改为 `rt_malloc`，ZI-data 由 84512 降到 75776。任务栈：主站 2048（实测使用率 36%），`idle_bll`、`cond` 由 2048 降到 1024（实测 19%、24%）。
+- 漏查的后果：978af3a 提交时没有看 `ps` 和 `free`，那个版本启用主站后 `idle_bll` 和 `cond` 建不出来，软件看门狗没有生效；现在已建出，但上面的修改还没有提交。
+- `data_pool` 过期判断改为有符号比较（见上）。
+
+**未验证、仍待处理**
+
+- 堆仍然很紧：启用主站时 `free` 为 total 54096、used 49632、available 4464。mqtt 任务栈 4096，与主站同时启用时很可能建不出来，没有验证；lwIP 的 `memp_memory_PBUF_POOL` 约 25.7KB 是最大的静态占用，不是本次引入，改它会影响网络，需要用户决定。
+- 数据池上传（`pool_foreach` 把主站点位接进 MQTT 上行包）还没做。
+- 云端经 MQTT 真实下发到主站点位没有测，只测了 `things_handle_push` 同一条代码路径。
+- 64 位点位的取值和写入、功能码 0x0F、主站长时间运行的稳定性没有测。
+- 串口主站没做，要等 UART2 接线。
+- 上位机 `ConfigData.cs` 没有同步，旧上位机连新固件会错位。
