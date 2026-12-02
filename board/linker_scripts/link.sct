@@ -11,5 +11,17 @@ LR_IROM1 0x08000000 0x00080000  {    ; load region size_region
   RW_IRAM1 0x20000000 0x00020000  {  ; RW data
    .ANY (+RW +ZI)
   }
+  ; CCM：只有 CPU 能访问，DMA 访问不到，所以只放纯 CPU 访问的应用数据和任务栈区。
+  ; 串口相关（serial_port.o、serial_port_bll.o）和 lwIP、以太网驱动的缓冲不要放进来。
+  RW_IRAM2 0x10000000 0x00010000  {
+   task.o (+RW +ZI)             ; 任务栈区（24KB）
+   config.o (+RW +ZI)
+   tcp_server.o (+RW +ZI)
+   mqtt_client.o (+RW +ZI)
+   mqtt_bll.o (+RW +ZI)
+   udp_bll.o (+RW +ZI)
+   mb_master_bll.o (+RW +ZI)
+   things_cloud.o (+RW +ZI)
+  }
 }
 

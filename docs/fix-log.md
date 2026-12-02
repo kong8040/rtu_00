@@ -32,6 +32,7 @@
 | MQTT 上云 | 923d8b2 | 已完成，本机 broker 板上验证；真实云平台、4G 未验证，见第 16 节 |
 | 条件控制 | e0a38bf | 已完成，大于阈值和定时规则板上验证；小于阈值、跟随、取反 DI 未验证，见第 17 节 |
 | 空闲任务、软件看门狗、按键、定时重启 | f88aee3 | 已完成，板上验证；长按 5 秒恢复默认未验证，见第 15 节 |
+| 内存优化（CCM） | 待补 | 已完成，板上验证；PBUF 池、栈大小调整未做，见第 19 节 |
 
 ---
 
@@ -995,3 +996,56 @@
 - 64 位点位的取值和写入、功能码 0x0F、主站长时间运行的稳定性没有测。
 - 串口主站没做，要等 UART2 接线。
 - 上位机 `ConfigData.cs` 没有同步，旧上位机连新固件会错位。
+
+---
+
+## 19. 内存优化：把应用数据和任务栈移进 CCM（已修改，板上验证；提交号待补）
+
+**问题（2026-12-02 实测）**
+
+- 主 SRAM 128KB：静态占用 76,880 B（`.bss` 75,776 + `.data` 1,104，来自 `rt-thread.map`），剩给堆 54,096 B。`free` 读到默认配置（MQTT、主站都没启用）下已用 44,888、峰值 47,168、空闲 9,208。启用主站后已用约 49.6KB（第 18 节实测），空闲约 4.4KB；MQTT 任务栈 4096，两个一起启用很可能建不出来（推算，未实测）。
+- STM32F407 还有 64KB CCM（0x10000000），工程设置里声明了（`IRAM2`），但 `board/linker_scripts/link.sct` 只有 `RW_IRAM1`，CCM 一个字节都没用。
+- 静态大户（`.bss`）：lwIP `memp.o` 38,673、`config.o` 13,659（含 `staging` 6,824）、`tcp_server.o` 2,085、`mqtt_client.o` 1,664、`mqtt_bll.o` 1,312、`udp_bll.o` 1,082、`mb_master_bll.o` 1,076、`things_cloud.o` 516。
+- 堆里的线程栈（`ps` 实测的栈大小）：tshell 4096、main 2048、sys workq 2048、io/serial/udp/tcp_srv 各 2048、ai/ec800/at_clnt0 各 1536、idle_bll/cond/tcpip 各 1024，合计约 24KB，加上主站（2048）和 MQTT（4096）会更多。
+- `ps` 实测栈使用率（默认配置）：tcpip 55%、tcp_srv 35%、main 33%、erx 32%、sys workq 31%、at_clnt0 28%、cond 24%、udp 20%、ec800/idle_bll/ai 19%、tshell/serial 9%、io 6%。
+
+**已确认的决定（用户，2026-12-02）**
+
+- 先做两项：(1) 纯 CPU 访问的静态数据放进 CCM；(2) `task_create` 创建的任务栈放进 CCM。lwIP 的 PBUF 池、以太网 Tx 缓冲、栈大小调整、测试缓冲用宏关闭这几项这次不做。
+
+**修改**
+
+1. 已核对 DMA 情况：`rtconfig.h` 里只有 `RT_SERIAL_USING_DMA`，没有任何 `BSP_UARTx_TX/RX_USING_DMA`，SPI2、ADC 也没开 DMA；以太网驱动的收发都是 CPU 拷贝（`SMEMCPY`）到自己 `rt_calloc` 出来的 DMA 缓冲。所以应用缓冲和任务栈不会被 DMA 访问。
+2. `link.sct` 增加 `RW_IRAM2 0x10000000 0x10000`，按目标文件把 `config.o`、`tcp_server.o`、`mqtt_client.o`、`mqtt_bll.o`、`udp_bll.o`、`mb_master_bll.o`、`things_cloud.o` 的 `+RW +ZI` 放进去，约 21.4KB。串口相关的 `serial_port.o`、`serial_port_bll.o` 仍留在主 SRAM（保守起见，虽然当前没有 DMA）。lwIP 的 `memp.o` 不动。
+3. `sys/task.c`：在 CCM 里放一个 24KB 的栈区，用 `rt_smem_init` 管理；`task_create` 的栈和线程控制块从这里分配，用 `rt_thread_init` 建线程；栈区不够时回退到原来的 `rt_thread_create`（主堆）并记日志。新增 msh 命令 `ccm_info` 打印栈区已用和峰值。
+4. **行为变化**：无（任务、优先级、栈大小不变）；只有任务栈和部分静态数据的物理位置变了。`rt_smem` 是内核已有接口，不新增 RT-Thread 配置项。
+
+**验证计划（已执行，结果见下）**
+
+- Keil 编译，看 map：`RW_IRAM2` 用量、`RW_IRAM1` 的 ZI 下降、堆总量上升。
+- 板上：`free`、`ps`（CCM 任务栈地址在 0x1000xxxx）、`ccm_info`；`cfg_test`、`pool_test`、`io_test`；UDP 配置通道、Modbus TCP 从站、配置口串口帧；J-Link 在 RAM 里启用主站后连本机从站轮询；启用 MQTT 连本机 broker；与基线对比（free 已用 44,888、峰值 47,168）。
+
+**实施结果（2026-12-02，板上验证，Keil 0 错误、11 个警告，警告数不变）**
+
+- 改动文件：`board/linker_scripts/link.sct`（新增 `RW_IRAM2`）、`applications/sys/task.c`（CCM 栈区、`ccm_info`）。`task.h` 接口不变。
+- map 对比：`RW_IRAM1`（主 SRAM）静态占用 76,880 → 55,448 B；`RW_IRAM2`（CCM）46,020 / 65,536 B（应用静态数据约 21.4KB + 栈区 24,480 B）；CCM 还剩约 19KB。
+- `free` 对比（默认配置，MQTT 和主站都没启用）：total 54,096 → 75,528；used 44,888 → 31,768；available 9,208 → 43,760。已用减少的 13,120 B 正好等于 `ccm_info` 的栈区已用量，说明任务栈和控制块都进了 CCM。
+- `ps`：idle_bll、cond、serial、tcp_srv、udp、ai、io 的控制块地址都在 0x1000xxxx；各任务栈使用率与优化前完全一致（tcp_srv 35%、cond 24%、udp 20%、ai/idle_bll 19%、serial 9%、io 6%）。
+- 功能回归：`cfg_test` ALL PASS（blob=6824）、`pool_test` ALL PASS、`mb_master_test` ALL PASS；`mbtcp_test.py` 37 项全过（其中包含 4 个连接上限、粘包拆包、非法协议标识）；`mbtcp_stress.py` 300 次快速连接 0 失败，压测后 used 31,856（压测前 31,768，差 88 B），峰值 38,608。
+- 主站和 MQTT 同时启用（J-Link 在 `init_mqtt_bll` 入口往 RAM 写 `mqtt_cfg`、`mb_tcp_cfg`，Flash 没动；连本机 broker 和 `mini_mb_slave.py`）：`mqtt` 和 `mb_master` 任务都建出来了，`mqtt` 栈使用率 21%、`mb_master` 36%；`free` 为 total 75,528、used 35,968、available 39,560（优化前只启用主站就是 used 49.6KB、available 4.4KB，MQTT 同时启用很可能建不出来，现在有 39.5KB 余量）；`ccm_info` used 19,648 / 24,480。
+- 运行情况：broker 每 5 秒收到一包上行（259 字节），共 34 包，只有 1 次 CONNECT，没有重连；主站连续轮询 417 次；`pool_dump` 三个点位 state=0；`master_write u16 4660`、`master_write coil 0` 写入后读回 4660 和 0；再等约 100 秒，used 仍是 35,968，没有增长。
+- 测试结束后板子复位恢复到默认配置，`free` 回到 used 31,768。
+
+**测试方法的坑（以后用 J-Link 往 RAM 写配置时注意）**
+
+- 不能用 `loadbin` 写 CCM（0x10000000 起）：用它写完放行，板子会复位，写进去的配置丢失（对照实验：只设断点、`waithalt`、放行不复位；加上 `loadbin` 就复位）。原因没有查，只知道改用逐字的 `w4` 就没问题。`mem32`、`mem8` 读 CCM 正常。
+- 等断点要用 `waithalt <毫秒>`，不要用 `sleep` 干等：断点处停得太久（约 10 秒），放行后软件看门狗发现 udp 等任务 10 秒没上报，会自己复位（这一条是推断，没有单独验证软件看门狗的触发）。
+- `DBGMCU_APB1_FZ`（0xE0042008）读出来本来就是 0x1800（IWDG、WWDG 在调试停止时冻结），不用另外写。
+
+**局限和未验证**
+
+- 只把 `task_create` 创建的任务栈放进了 CCM；RT-Thread 自己和驱动创建的线程（tshell 4096、main 2048、sys workq 2048、tcpip 1024、ec800 1536、at_clnt0 1536）仍在主堆，没有动。
+- 栈区 24,480 B 是固定值，目前用了 19,648（主站和 MQTT 都启用时）；以后再加任务要先看 `ccm_info`，不够会自动回退到主堆并记日志，回退路径没有实际触发过，没测。
+- 栈区不回收（任务不退出）；任务如果退出，它的栈会留在 CCM 里。
+- 没有测：Modbus RTU（UART2 没接线）、配置口串口帧（控制台占着 UART1）、UDP 配置通道联调、4G。这些路径用的缓冲没有放进 CCM（串口相关目标文件刻意留在主 SRAM），但没有逐项回归。
+- 本次没有做的优化：lwIP `PBUF_POOL`（约 25.7KB，最大的静态项）、以太网 Tx 缓冲、栈大小收缩、测试代码缓冲用宏关闭；CCM 还剩约 19KB，将来可以再放东西。
