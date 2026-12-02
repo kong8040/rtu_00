@@ -7,6 +7,7 @@
 #include "sys/log.h"
 #include "base/io.h"
 #include "base/ai.h"
+#include "data_pool/data_pool.h"
 #include "things_cloud.h"
 
 #define PUSH_BUF_SIZE   512
@@ -26,6 +27,116 @@ static uint8_t clamp_cnt(int n)
         return THINGS_MAX_CH;
     }
     return (uint8_t)n;
+}
+
+/* 一个数据池点位的数值字节数，用来算摘要（联合体里没写到的高位字节可能是旧数据，不能整块算） */
+static int pool_value_size(uint8_t type)
+{
+    switch(type)
+    {
+    case BOOL_TYPE: case UINT8_TYPE: case INT8_TYPE: case WORD_BIT_TYPE:
+        return 1;
+    case UINT16_TYPE: case INT16_TYPE:
+        return 2;
+    case UINT32_TYPE: case INT32_TYPE: case FLOAT_TYPE:
+        return 4;
+    case UINT64_TYPE: case INT64_TYPE: case DOUBLE_TYPE:
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+static uint32_t fnv_add(uint32_t h, const void *p, int n)
+{
+    const uint8_t *b = (const uint8_t *)p;
+
+    while(n-- > 0)
+    {
+        h ^= *b++;
+        h *= 16777619U;
+    }
+    return h;
+}
+
+/* 数据池遍历的上下文：算摘要和组包共用 */
+typedef struct
+{
+    uint32_t sig;
+    cJSON *root;
+    int cnt;
+    int fail;
+} pool_ctx_t;
+
+/* 只处理状态有效且有 tag 的点位 */
+static int pool_item_usable(const pool_item_t *it)
+{
+    return it->state == POOL_OK && it->tag != NULL && it->tag[0] != 0;
+}
+
+static int pool_sig_cb(const pool_item_t *it, void *arg)
+{
+    pool_ctx_t *c = (pool_ctx_t *)arg;
+
+    if(!pool_item_usable(it))
+    {
+        return 0;
+    }
+    c->sig = fnv_add(c->sig, it->tag, (int)strlen(it->tag));
+    c->sig = fnv_add(c->sig, &it->value.type, 1);
+    if(it->value.type == STRING_TYPE)
+    {
+        c->sig = fnv_add(c->sig, it->value.s_data.str, (int)strnlen(it->value.s_data.str, sizeof(it->value.s_data.str)));
+    }
+    else
+    {
+        c->sig = fnv_add(c->sig, &it->value.n_data, pool_value_size(it->value.type));
+    }
+    return 0;
+}
+
+static int pool_pack_cb(const pool_item_t *it, void *arg)
+{
+    pool_ctx_t *c = (pool_ctx_t *)arg;
+    const numerical_data_t *n = &it->value.n_data;
+    cJSON *r = NULL;
+
+    if(!pool_item_usable(it))
+    {
+        return 0;
+    }
+    switch(it->value.type)
+    {
+    case BOOL_TYPE: case WORD_BIT_TYPE: r = cJSON_AddBoolToObject(c->root, it->tag, (cJSON_bool)(n->bool_data != 0)); break;
+    case UINT8_TYPE:  r = cJSON_AddNumberToObject(c->root, it->tag, n->u8_data); break;
+    case INT8_TYPE:   r = cJSON_AddNumberToObject(c->root, it->tag, n->i8_data); break;
+    case UINT16_TYPE: r = cJSON_AddNumberToObject(c->root, it->tag, n->u16_data); break;
+    case INT16_TYPE:  r = cJSON_AddNumberToObject(c->root, it->tag, n->i16_data); break;
+    case UINT32_TYPE: r = cJSON_AddNumberToObject(c->root, it->tag, n->u32_data); break;
+    case INT32_TYPE:  r = cJSON_AddNumberToObject(c->root, it->tag, n->i32_data); break;
+    case FLOAT_TYPE:  r = cJSON_AddNumberToObject(c->root, it->tag, n->float_data); break;
+    case UINT64_TYPE: r = cJSON_AddNumberToObject(c->root, it->tag, (double)n->u64_data); break;
+    case INT64_TYPE:  r = cJSON_AddNumberToObject(c->root, it->tag, (double)n->i64_data); break;
+    case DOUBLE_TYPE: r = cJSON_AddNumberToObject(c->root, it->tag, n->double_data); break;
+    case STRING_TYPE:
+    {
+        char str[sizeof(it->value.s_data.str) + 1];
+
+        memcpy(str, it->value.s_data.str, sizeof(it->value.s_data.str));
+        str[sizeof(it->value.s_data.str)] = 0;
+        r = cJSON_AddStringToObject(c->root, it->tag, str);
+        break;
+    }
+    default:
+        return 0;
+    }
+    if(r == NULL)
+    {
+        c->fail = 1;
+        return 1;
+    }
+    c->cnt++;
+    return 0;
 }
 
 void things_state_read(things_state_t *s)
@@ -60,6 +171,18 @@ void things_state_read(things_state_t *s)
             s->ai_valid |= 1UL << i;
         }
     }
+
+    /* 数据池没有初始化时 pool_foreach 直接返回错误，摘要保持 0 */
+    {
+        pool_ctx_t c;
+
+        memset(&c, 0, sizeof(c));
+        c.sig = 2166136261U;
+        if(pool_foreach(POOL_ANY_CH, POOL_ANY_DEV, pool_sig_cb, &c) == 0)
+        {
+            s->pool_sig = c.sig;
+        }
+    }
 }
 
 int things_state_differs(const things_state_t *a, const things_state_t *b)
@@ -70,7 +193,7 @@ int things_state_differs(const things_state_t *a, const things_state_t *b)
     {
         return 1;
     }
-    if(a->di != b->di || a->dout != b->dout || a->ai_valid != b->ai_valid)
+    if(a->di != b->di || a->dout != b->dout || a->ai_valid != b->ai_valid || a->pool_sig != b->pool_sig)
     {
         return 1;
     }
@@ -126,6 +249,16 @@ int things_pack_state(const things_state_t *s, char *buf, int size)
         snprintf(val, sizeof(val), "%.3f", s->ai[i]);
         fail |= (cJSON_AddStringToObject(root, key, val) == NULL);
         cnt++;
+    }
+    /* 数据池里的主站点位；数据池没有初始化时返回错误，当作没有点位 */
+    {
+        pool_ctx_t c;
+
+        memset(&c, 0, sizeof(c));
+        c.root = root;
+        pool_foreach(POOL_ANY_CH, POOL_ANY_DEV, pool_pack_cb, &c);
+        fail |= c.fail;
+        cnt += c.cnt;
     }
     if(fail)
     {

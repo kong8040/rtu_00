@@ -15,7 +15,7 @@
 #define MQTT_TASK_STACK         4096
 #define MQTT_TASK_PRIORITY      10
 #define MQTT_KEEPALIVE_S        60
-#define MQTT_PUB_BUF_SIZE       1024
+#define MQTT_PUB_BUF_SIZE       2048   /* 加了主站点位，原来 1024 放不下 */
 #define RETRY_MIN_MS            2000
 #define RETRY_MAX_MS            30000
 #define WAIT_STEP_MS            200     /* 等待、轮询的最小间隔，每一步都上报软件看门狗 */
