@@ -130,7 +130,7 @@
 8. 以太网 MAC 固定 100M 全双工；DHCP 未在有 DHCP 的网络验证。
 9. `hashmap.h` 末尾多余 token 警告保留；`hexstr_to_int` 的 `FFFFFFFF` 与 -1 同值。
 10. 当前 Keil 编译 0 错误、13 个警告（既有类别：hashmap.h 多余 token、socklen_t 重复定义、cwchar；其中 2 个 socklen_t 是新增的 `net_egress.c`、`net_egress_test.c`）。
-11. **UART2 没有通**：COM6 是 CH340（TTL），用户接在板子 RS485 端子上，不会通。板子 UART2 软件配置、PD5/PD6 复用经 J-Link 核对正常（USART2 BRR 对应 115200，接收中断开）。要测 Modbus RTU 从站、串口主站，需要 USB-485 转换器，或把 CH340 接到 MCU 的 PD5(TX)/PD6(RX)+GND。原理图：UART2 经隔离后同时接 RS232 和 RS485（自动方向）两个端子。
+11. **UART2 单向不通（2026-12-03 实测）**：COM6 接在板子 **RS485 的 A/B 端子**上。**电脑 → 板子通**：板子 UART2 收到完整帧（接收缓冲里是 `01 01 00 00 00 04 3D C9`，也收到过用户串口工具连续发的文本），`mb_rtu_handle` 被正确调用（站号 1、长度 8）并产出 6 字节应答，交给了 `board_uart_write`。**板子 → 电脑不通**：用户的串口工具和我的脚本都收不到应答，J-Link 直接往 USART2 数据寄存器连续写 `0x41`、把 PD5 拉低也收不到。所以固件没有问题，问题在 TX 到 RS485 A/B 这段硬件：怀疑板上 MAX3485 的自动方向电路（晶体管 Q12 控制 DE/RE）没有切到发送，或转换器与它不匹配，**没有量过 DE/RE 和 A-B 电压，只是推断**。原理图：UART2 经 Pi122U31 隔离后同时接 RS232 和 RS485 两个端子。下一步二选一：把 CH340 直接接到 MCU 的 PD5(TX)/PD6(RX)+GND 绕过收发芯片，在固件层测完 RTU 从站和串口主站；或在板子发送时量 DE/RE 和 A-B 电压（用 J-Link 把 PD5 拉低可以让它保持在发送态）。
 
 ## 6. 下一步计划（按顺序）
 
