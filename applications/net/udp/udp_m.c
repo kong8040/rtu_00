@@ -7,6 +7,7 @@
 #include <sys/errno.h>
 
 #include "sys/log.h"
+#include "net/net_egress.h"
 #include "udp_m.h"
 
 int udp_m_open(uint16_t port)
@@ -14,7 +15,14 @@ int udp_m_open(uint16_t port)
     struct sockaddr_in host;
     int sock, on = 1;
 
+    /* 本地 socket：加锁避开上行连接的出口切换窗口，保证建在 e0 上 */
+    if(net_egress_lock(0) != 0)
+    {
+        LOG(ERR, "udp egress lock failed\n");
+        return -1;
+    }
     sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    net_egress_unlock();
     if(sock < 0)
     {
         LOG(ERR, "udp socket failed, errno %d\n", errno);

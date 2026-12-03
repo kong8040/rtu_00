@@ -34,6 +34,8 @@
 | 空闲任务、软件看门狗、按键、定时重启 | f88aee3 | 已完成，板上验证；长按 5 秒恢复默认未验证，见第 15 节 |
 | 内存优化（CCM） | 2309825 | 已完成，板上验证；PBUF 池、栈大小调整未做，见第 19 节 |
 | 数据池上传 | 8981986 | 已完成，本机 broker 板上验证，见第 20 节 |
+| DO 的 RESTART_HOLD | b6cd1d1 | 已完成，板上验证（软复位），见第 21 节 |
+| 网络出口策略 | 待补 | 已完成，板上验证；4G 上真实 MQTT 未验证，见第 22 节 |
 
 ---
 
@@ -1075,7 +1077,7 @@
 
 ---
 
-## 21. DO 的 RESTART_HOLD（已修改，板上验证；提交号待补）
+## 21. DO 的 RESTART_HOLD（已修改，板上验证；提交 b6cd1d1）
 
 **问题**：`do_cfg.out_mode` 有 `HOLD`、`NONE_HOLD`、`RESTART_HOLD` 三个值，8.2 节记过 `RESTART_HOLD` 含义未确认，代码里按 `NONE_HOLD` 处理（上电全关），所以上位机选「重启保持，断电不保持」实际是断电重启都不保持。
 
@@ -1084,3 +1086,52 @@
 **修改**：`base/io.c` 的 `init_io` 里 `out_mode == HOLD` 改为 `HOLD` 或 `RESTART_HOLD`；运行期落盘（`hold_on`）同走这一路径，不另写。**行为变化**：选 `RESTART_HOLD` 的设备，上电会恢复掉电前电平（原来全关）。
 
 **验证（板上，Keil 0 错误、11 个警告）**：J-Link 在 `init_io` 入口往 RAM 写 `do_cfg.out_mode`（Flash 没动）。`RESTART_HOLD` 下 `io_test do` 置位 DO0、DO2，复位后输出恢复为 `1 0 1 0`；`NONE_HOLD` 复位后 `0 0 0 0`。测试后把 DO 清零并复位，确认 `0 0 0 0`。**局限**：只验证了软复位，没有真正断电；这点和 HOLD 一样，原因是两者共用同一条代码路径。
+
+---
+
+## 22. 网络出口策略 net_egress（已修改，板上验证；4G 上真实 MQTT 未验证；提交号待补）
+
+**问题**
+
+- RT-Thread 的 `NETDEV_USING_AUTO_DEFAULT` 只按链路状态切默认网卡，不看能不能上网。e0 网线插着就一直是默认网卡，MQTT 等走 SAL 的 socket 都跟默认网卡走，4G 不会被用到；`system_cfg.netdev_default` 配置没有任何代码使用。
+- 旧 `base/eth.c` 的 `netdev_auto_change` 三个错误（每次强制改配置、判断条件写反、比较整个结构体和未判空），见第 13 节，不照搬。
+- 此前验证过（`net_probe`）：SAL 的 socket 创建时记住所属网卡，之后 connect、收发不再看默认网卡；域名解析和 socket 创建都跟默认网卡走。
+
+**已确认的决定（用户，2026-12-03，方案沿用 porting-notes「网络出口验证与待办」）**
+
+- 默认网卡固定为 e0；只在创建 MQTT 等上行连接时，在互斥锁保护下临时切到配置选的出口，解析域名并创建 socket 后立刻恢复 e0。关闭 `NETDEV_USING_AUTO_DEFAULT`（授权改 RT-Thread 配置）。
+- 选择规则取自 `system_cfg.netdev_default`：`CELLULAR_CH` 只用 4G（ec800）；`ETH_CH` 只用 e0；`AUTO_CELLULAR_FIRST`（出厂默认）、`AUTO_ETH_FIRST` 先用优先的网卡，它不可用时用另一块。不可用的判断：网卡存在、已 up、链路 up、IP 不为 0。
+
+**修改**
+
+1. 新增 `net/net_egress.c/.h`：`net_egress_init`（建锁、默认网卡固定 e0）、`net_egress_lock(uplink)`、`net_egress_unlock`。`uplink` 为 1 时选出口并切换，没有可用出口返回负数且不加锁；为 0 时只加锁（默认网卡本来就是 e0），给本地 socket 用。
+2. `mqtt_transport_connect` 在 `getaddrinfo` 和 `socket` 前后加锁/解锁（连接 connect 之后不用锁）。
+3. 本地 socket（Modbus 主站 TCP 客户端、TCP 服务、UDP 配置通道）创建时也用 `net_egress_lock(0)` 包住，避免正好撞上切换窗口，创建到 4G 上。
+4. `main` 在 `net_if_init` 之后调用 `net_egress_init`；互斥锁编号加 `NET_EGRESS_MUTEX`；`rtconfig.h` 和 `.config` 关 `NETDEV_USING_AUTO_DEFAULT`。
+5. 新增测试命令 `egress_test`。
+6. `base/soft_wdg` 新增 `soft_wdg_allow(id, ms)`：任务做已知会阻塞、但耗时有上限的事之前，允许 ms 毫秒内不上报，超过仍判超时（不是永久放行）。`mqtt_bll` 建连前允许 45 秒，`mb_master_bll` 建连前允许 30 秒（socket 创建要等 net_egress 的锁，MQTT 经 4G 解析域名时会占用）。原因见下面「发现的问题」。
+7. **行为变化**：出厂默认 `AUTO_CELLULAR_FIRST`，4G 可用时 MQTT 走 4G，连本机局域网 broker 要把 `netdev_default` 配成 `ETH_CH`；以太网不再因 LINK_UP 自动变成默认网卡之外的任何切换。
+
+**限制（设计上不做）**：已建立的 MQTT 连接不会因为出口变化而迁移，断线重连时才重新选；优先网卡恢复后不会主动切回，要等连接断开。
+
+**发现的问题：4G 上建连会触发软件看门狗复位（修改过程中板上实测，已处理）**
+
+- 现象：出厂默认 `AUTO_CELLULAR_FIRST` 时 4G 起来后，MQTT 连局域网 broker（192.168.1.208:1883）经 4G 走，日志出现 `[E/at.skt.ec200x] Socket connect failed`，约 10 秒后 `idle_task: task mqtt not responding, reset`，设备复位。用 `net_probe ec800 192.168.1.208 1883` 单独量，connect 失败前阻塞 18.5 秒，超过软件看门狗的 10 秒。
+- 后果：只要 4G 上连不通 broker（地址错、4G 无外网、对端不通），设备会每次建连都复位，进入复位循环。这在加网络出口之前不会发生，因为之前 MQTT 只走 e0。
+- 修改：见修改第 6 条。修改后同一场景（4G 优先、broker 只在局域网）观察 90 秒，没有复位，连接失败后按 8、16 秒退避重试，主站同时连在 e0 上正常。
+- 局限：45 秒是按这一次实测的 18.5 秒留的余量；4G 信号差、DNS 慢时可能更长，没有量过上限。发布数据、接收在 4G 上是否也会长时间阻塞没有测。
+
+**验证（板上，Keil 0 错误、13 个警告：比之前多 2 个，是 `net_egress.c`、`net_egress_test.c` 里 `sal_low_lvl.h` 的 `socklen_t` 重复定义，与 `net_if.c` 同类）**
+
+- `egress_test`：e0 和 4G 都可用时四种配置各建一个 socket，落点分别是 ec800、e0、ec800、e0，建完默认网卡都回到 e0；本地 socket 在 `CELLULAR_CH` 配置下仍在 e0；加锁解锁 100 次默认网卡不变；ALL PASS。
+- 回退：用 `ifconfig e0 0.0.0.0 ...` 把 e0 的 IP 置 0 模拟 e0 不可用（`ifconfig e0 down` 对以太网口没有实际效果），`ETH_CH` 无出口、`AUTO_ETH_FIRST` 回退到 ec800、`AUTO_CELLULAR_FIRST` 仍用 ec800，`egress_test` ALL PASS；恢复 IP 后 ping 通。**没有验证 4G 不可用时回退到 e0**（没有办法在不影响模块的前提下让 4G 不可用）。
+- MQTT：J-Link 在 `init_mqtt_bll` 入口往 RAM 写 `mqtt_cfg`、`mb_tcp_cfg`、`system_cfg.netdev_default=ETH_CH`（Flash 没动），连本机 broker 1 次 CONNECT，40 秒内 7 包上行，带主站点位；`pool_dump` 三点位 state=0。
+- 其他走本地 socket 的模块回归：`mbtcp_test.py` 37 项全过，`mbtcp_stress.py` 300 次连接 0 失败，主站连 192.168.1.208:502 正常，`netstat` 里 UDP 2025 在监听。内存：used 36,040、available 39,440，CCM 栈区 19,648，mqtt 栈 21%，与之前一致。
+- 开机时 e0 链路还没起来，主站和 MQTT 头几次建连会失败（`no usable network egress`、`master connect failed`），随后按退避重试成功，行为符合预期。
+
+**局限和未验证**
+
+- 4G 上真实 MQTT（需要外网 broker，未连第三方服务器）；4G 不可用时回退 e0；真实网线拔插时的出口变化。
+- 已建立的连接不迁移，优先网卡恢复后不主动切回（设计如此）。
+- 出厂默认是 4G 优先，局域网调试要把 `netdev_default` 配成 `ETH_CH`（上位机系统页有这一项，界面文字未核对）。
+- 本地 socket 现在建在 net_egress 的锁里，MQTT 经 4G 解析域名期间会让它们等锁（主站已加看门狗余量，tcp_server 和 UDP 只在开机或重试时建，没有加）。

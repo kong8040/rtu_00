@@ -10,6 +10,7 @@
 #include "sys/delay_m.h"
 #include "sys/task.h"
 #include "base/soft_wdg.h"
+#include "net/net_egress.h"
 #include "tcp_server.h"
 
 /* 不用非阻塞：板上 ioctlsocket 的 FIONBIO、F_SETFL 都返回 ENOSYS（errno 45）。
@@ -62,7 +63,14 @@ static int open_listen(uint16_t port)
     struct sockaddr_in addr;
     int sock, on = 1;
 
+    /* 本地 socket：加锁避开上行连接的出口切换窗口，保证建在 e0 上 */
+    if(net_egress_lock(0) != 0)
+    {
+        LOG(ERR, "tcp egress lock failed\n");
+        return -1;
+    }
     sock = socket(AF_INET, SOCK_STREAM, 0);
+    net_egress_unlock();
     if(sock < 0)
     {
         LOG(ERR, "tcp socket failed, errno %d\n", errno);

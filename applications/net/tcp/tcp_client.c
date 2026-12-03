@@ -10,6 +10,7 @@
 #include "sys/log.h"
 #include "sys/delay_m.h"
 #include "sys/sys_tick.h"
+#include "net/net_egress.h"
 #include "tcp_client.h"
 
 #define RECV_SLICE_MS   20      /* 每次 recv 最多等多久，到时间后检查总超时 */
@@ -59,7 +60,14 @@ int tcp_client_connect(const char *ip, uint16_t port, uint32_t timeout_ms)
         return -2;
     }
 
+    /* 本地 socket：加锁避开上行连接的出口切换窗口，保证建在 e0 上 */
+    if(net_egress_lock(0) != 0)
+    {
+        LOG(ERR, "tcp client egress lock failed\n");
+        return -3;
+    }
     s = socket(AF_INET, SOCK_STREAM, 0);
+    net_egress_unlock();
     if(s < 0)
     {
         LOG(ERR, "tcp client socket failed, errno %d\n", errno);

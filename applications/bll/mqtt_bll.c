@@ -18,6 +18,7 @@
 #define MQTT_PUB_BUF_SIZE       2048   /* 加了主站点位，原来 1024 放不下 */
 #define RETRY_MIN_MS            2000
 #define RETRY_MAX_MS            30000
+#define CONNECT_ALLOW_MS        45000   /* 经 4G 建连（域名解析、socket、connect、订阅）可能阻塞近 20 秒，给足余量 */
 #define WAIT_STEP_MS            200     /* 等待、轮询的最小间隔，每一步都上报软件看门狗 */
 #define CHANGE_POLL_MS          200     /* 变化上传时读一次状态的间隔 */
 
@@ -156,6 +157,7 @@ static void mqtt_task(void *arg)
     while(1)
     {
         soft_wdg_report(wdg_id);
+        soft_wdg_allow(wdg_id, CONNECT_ALLOW_MS);
         if(connect_and_subscribe() == 0)
         {
             LOG(INFO, "mqtt connected to %s:%d\n", mqtt_cfg.server, mqtt_cfg.port);

@@ -6,6 +6,7 @@
 #include "base/io.h"
 #include "base/ai.h"
 #include "net/net_if.h"
+#include "net/net_egress.h"
 #include "bll/udp_bll.h"
 #include "bll/tcp_server_bll.h"
 #include "bll/serial_port_bll.h"
@@ -57,6 +58,13 @@ int main(void)
     if(ret != 0)
     {
         LOG(ERR, "net_if_init failed (%d)\n", ret);
+    }
+
+    /* 默认网卡固定 e0，上行连接建立时由 net_egress 临时切换；要在所有创建 socket 的模块之前 */
+    ret = net_egress_init();
+    if(ret != 0)
+    {
+        LOG(ERR, "net_egress_init failed (%d)\n", ret);
     }
 
     ret = init_udp_bll();

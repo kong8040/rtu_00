@@ -15,6 +15,7 @@
 #include <sys/errno.h>
 #include <netdb.h>
 #include "mqtt_transport.h"
+#include "net/net_egress.h"
 
 int mqtt_transport_connect(NetworkContext_t *ctx, const char *host, uint16_t port, uint32_t recv_timeout_ms)
 {
@@ -32,13 +33,22 @@ int mqtt_transport_connect(NetworkContext_t *ctx, const char *host, uint16_t por
     addr.ai_protocol = IPPROTO_TCP;
     rt_snprintf(port_str, sizeof(port_str), "%u", (unsigned int)port);
 
+    /* 域名解析和 socket 创建都跟默认网卡走，这两步期间把默认网卡临时切到配置的出口，
+     * 创建完立刻恢复；socket 记住所属网卡，之后的 connect、收发不再需要锁 */
+    if (net_egress_lock(1) != 0)
+    {
+        rt_kprintf("mqtt: no usable network egress\n");
+        return -1;
+    }
     if (getaddrinfo(host, port_str, &addr, &res) != 0 || res == RT_NULL)
     {
+        net_egress_unlock();
         rt_kprintf("mqtt: resolve %s failed\n", host);
         return -1;
     }
 
     sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    net_egress_unlock();
     if (sock < 0)
     {
         rt_kprintf("mqtt: socket failed\n");

@@ -6,6 +6,7 @@ enum
 {
     DATA_POOL_MUTEX = 0,
     MB_DATA_MUTEX = 1,
+    NET_EGRESS_MUTEX = 2,
 };
 
 void release_mutex(int arg);

@@ -21,6 +21,7 @@
 #define MBM_TASK_STACK          2048
 #define MBM_TASK_PRIORITY       10
 #define CONNECT_TIMEOUT_MS      3000
+#define CONNECT_ALLOW_MS        30000   /* 建连前允许不上报的时间，要大于锁等待加连接超时 */
 #define RETRY_MIN_MS            2000
 #define RETRY_MAX_MS            30000
 #define WAIT_STEP_MS            50      /* 等待的最小间隔，每一步都上报软件看门狗 */
@@ -301,6 +302,8 @@ static void master_task(void *arg)
     while(1)
     {
         soft_wdg_report(wdg_id);
+        /* socket 创建要等 net_egress 的锁，MQTT 经 4G 解析域名时可能占用几秒 */
+        soft_wdg_allow(wdg_id, CONNECT_ALLOW_MS);
         if(tcp_client_connect(mb_tcp_cfg.ip, (uint16_t)mb_tcp_cfg.port, CONNECT_TIMEOUT_MS) == 0)
         {
             LOG(INFO, "master connected to %s:%d\n", mb_tcp_cfg.ip, mb_tcp_cfg.port);
