@@ -132,7 +132,7 @@ int init_serial_port_bll(void)
         {
             if(mb_serial_cfg[id].mode != SLAVE_MODE)
             {
-                LOG(INFO, "serial:%d mode %d is not handled yet, skipped\n", id, mb_serial_cfg[id].mode);
+                LOG(INFO, "serial:%d mode %d is not a slave, left to the master module (or unsupported)\n", id, mb_serial_cfg[id].mode);
                 continue;
             }
             if(mb_serial_cfg[id].slave.addr < MB_ADDR_MIN || mb_serial_cfg[id].slave.addr > MB_ADDR_MAX)

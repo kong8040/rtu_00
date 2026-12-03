@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "sys/log.h"
+#include "common/crc.h"
 #include "mb.h"
 #include "mb_master.h"
 
@@ -398,6 +399,128 @@ int mb_master_parse_write(const uint8_t *req, const uint8_t *rsp, uint16_t rsp_l
     }
     /* 0x05、0x06 回显地址和值，0x10 回显地址和数量，位置都在 8~11 */
     if(memcmp(&rsp[8], &req[8], 4) != 0)
+    {
+        return -4;
+    }
+    return 0;
+}
+
+/* ---- RTU ---- */
+
+/* 在 buf[0..len-3] 后面补两字节 CRC（低字节在前），返回总长度 len */
+static void put_crc(uint8_t *buf, int len)
+{
+    uint16_t crc = calculate_crc(buf, (uint16_t)(len - 2));
+
+    buf[len - 2] = (uint8_t)crc;
+    buf[len - 1] = (uint8_t)(crc >> 8);
+}
+
+/* 检查帧尾 CRC，len 含 CRC */
+static int crc_ok(const uint8_t *buf, uint16_t len)
+{
+    uint16_t crc = calculate_crc(buf, (uint16_t)(len - 2));
+
+    return buf[len - 2] == (uint8_t)crc && buf[len - 1] == (uint8_t)(crc >> 8);
+}
+
+int mb_master_build_read_rtu(const mb_poll_t *f, uint8_t *buf, int size)
+{
+    if(f == NULL || buf == NULL || size < 8)
+    {
+        return -1;
+    }
+    buf[0] = f->unit;
+    buf[1] = f->func;
+    buf[2] = (uint8_t)(f->addr >> 8);
+    buf[3] = (uint8_t)f->addr;
+    buf[4] = (uint8_t)(f->count >> 8);
+    buf[5] = (uint8_t)f->count;
+    put_crc(buf, 8);
+    return 8;
+}
+
+int mb_master_parse_read_rtu(const mb_poll_t *f, const uint8_t *buf, uint16_t len,
+                             const uint8_t **data, uint16_t *data_len)
+{
+    uint16_t expect;
+
+    if(f == NULL || buf == NULL || data == NULL || data_len == NULL || len < 5)
+    {
+        return -1;
+    }
+    if(!crc_ok(buf, len))
+    {
+        return -1;
+    }
+    if(buf[0] != f->unit)
+    {
+        return -3;
+    }
+    if(buf[1] == (uint8_t)(f->func | 0x80))
+    {
+        return len == 5 ? -2 : -1;
+    }
+    if(buf[1] != f->func)
+    {
+        return -3;
+    }
+    expect = (f->func <= MB_READ_DISCRETE_INPUTS) ? (uint16_t)((f->count + 7) / 8) : (uint16_t)(f->count * 2);
+    if(buf[2] != expect || len != (uint16_t)(5 + expect))
+    {
+        return -4;
+    }
+    *data = &buf[3];
+    *data_len = expect;
+    return 0;
+}
+
+int mb_master_build_write_rtu(const register_cfg_t *r, double value, uint8_t *buf, int size)
+{
+    uint8_t tcp[MB_MASTER_WRITE_SIZE];
+    int n, pdu_len;
+
+    if(buf == NULL || size < MB_MASTER_WRITE_SIZE)
+    {
+        return -1;
+    }
+    /* PDU 的编码和 TCP 完全一样：先按 TCP 组一次，取出站号和 PDU，换成 RTU 的帧头帧尾 */
+    n = mb_master_build_write(r, value, 0, tcp, sizeof(tcp));
+    if(n < 0)
+    {
+        return n;
+    }
+    pdu_len = n - 7;
+    buf[0] = tcp[6];
+    memcpy(&buf[1], &tcp[7], (size_t)pdu_len);
+    put_crc(buf, pdu_len + 3);
+    return pdu_len + 3;
+}
+
+int mb_master_parse_write_rtu(const uint8_t *req, const uint8_t *rsp, uint16_t rsp_len)
+{
+    if(req == NULL || rsp == NULL || rsp_len < 5)
+    {
+        return -1;
+    }
+    if(!crc_ok(rsp, rsp_len))
+    {
+        return -1;
+    }
+    if(rsp[0] != req[0])
+    {
+        return -3;
+    }
+    if(rsp[1] == (uint8_t)(req[1] | 0x80))
+    {
+        return rsp_len == 5 ? -2 : -1;
+    }
+    if(rsp_len != 8 || rsp[1] != req[1])
+    {
+        return -3;
+    }
+    /* 0x05、0x06 回显地址和值，0x10 回显地址和数量，位置都在 2~5 */
+    if(memcmp(&rsp[2], &req[2], 4) != 0)
     {
         return -4;
     }

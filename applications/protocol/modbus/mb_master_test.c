@@ -2,6 +2,7 @@
 #include <rtthread.h>
 #include <string.h>
 
+#include "common/crc.h"
 #include "mb.h"
 #include "mb_master.h"
 
@@ -221,6 +222,92 @@ static int test_write(void)
     return pass;
 }
 
+static void rtu_crc(uint8_t *buf, int len)
+{
+    uint16_t crc = calculate_crc(buf, (uint16_t)(len - 2));
+
+    buf[len - 2] = (uint8_t)crc;
+    buf[len - 1] = (uint8_t)(crc >> 8);
+}
+
+static int test_rtu(void)
+{
+    mb_poll_t f = { 1, MB_READ_HOLDING_REGISTERS, 0x0010, 3, 0, 3 };
+    mb_poll_t fc = { 1, MB_READ_COILS, 0x0001, 10, 0, 10 };
+    uint8_t req[MB_MASTER_REQ_SIZE];
+    uint8_t rsp[16];
+    uint8_t wr[MB_MASTER_WRITE_SIZE];
+    const uint8_t *data = NULL;
+    uint16_t dlen = 0;
+    register_cfg_t r;
+    int pass = 1, n;
+
+    rt_kprintf("rtu frames:\n");
+    n = mb_master_build_read_rtu(&f, req, sizeof(req));
+    pass &= check("rtu read request: 8 bytes, unit/func/addr/count", n == 8 && req[0] == 1 && req[1] == 3 && req[2] == 0 && req[3] == 0x10 && req[4] == 0 && req[5] == 3);
+    pass &= check("rtu read request crc", calculate_crc(req, 6) == (uint16_t)(req[6] | (req[7] << 8)));
+    pass &= check("rtu read request: small buffer rejected", mb_master_build_read_rtu(&f, req, 7) < 0);
+
+    /* 应答：站号 1、功能码 3、6 字节数据 */
+    rsp[0] = 1; rsp[1] = 3; rsp[2] = 6;
+    rsp[3] = 0x01; rsp[4] = 0x02; rsp[5] = 0xFF; rsp[6] = 0xFE; rsp[7] = 0x3F; rsp[8] = 0xC0;
+    rtu_crc(rsp, 11);
+    pass &= check("rtu parse read ok", mb_master_parse_read_rtu(&f, rsp, 11, &data, &dlen) == 0 && dlen == 6 && data == &rsp[3]);
+    rsp[5] ^= 0x01;
+    pass &= check("rtu corrupted data -> crc error -1", mb_master_parse_read_rtu(&f, rsp, 11, &data, &dlen) == -1);
+    rsp[5] ^= 0x01;
+    pass &= check("rtu too short -> -1", mb_master_parse_read_rtu(&f, rsp, 4, &data, &dlen) == -1);
+    rsp[0] = 2; rtu_crc(rsp, 11);
+    pass &= check("rtu wrong unit -> -3", mb_master_parse_read_rtu(&f, rsp, 11, &data, &dlen) == -3);
+    rsp[0] = 1; rsp[1] = 4; rtu_crc(rsp, 11);
+    pass &= check("rtu wrong func -> -3", mb_master_parse_read_rtu(&f, rsp, 11, &data, &dlen) == -3);
+    rsp[1] = 3; rsp[2] = 4; rtu_crc(rsp, 11);
+    pass &= check("rtu byte count mismatch -> -4", mb_master_parse_read_rtu(&f, rsp, 11, &data, &dlen) == -4);
+    rsp[2] = 6; rtu_crc(rsp, 11);
+    rsp[0] = 1; rsp[1] = 0x83; rsp[2] = 2; rtu_crc(rsp, 5);
+    pass &= check("rtu exception 0x83/02 -> -2", mb_master_parse_read_rtu(&f, rsp, 5, &data, &dlen) == -2);
+
+    /* 线圈：10 位 = 2 字节 */
+    rsp[0] = 1; rsp[1] = 1; rsp[2] = 2; rsp[3] = 0xA5; rsp[4] = 0x02;
+    rtu_crc(rsp, 7);
+    pass &= check("rtu coils: 2 data bytes", mb_master_parse_read_rtu(&fc, rsp, 7, &data, &dlen) == 0 && dlen == 2);
+
+    /* 写：0x06 单寄存器、0x10 双寄存器、0x05 线圈 */
+    set_reg(&r, 1, MB_READ_HOLDING_REGISTERS, 0x0020, UINT16_TYPE, 1.0f);
+    n = mb_master_build_write_rtu(&r, 300, wr, sizeof(wr));
+    pass &= check("rtu write 0x06 bytes", n == 8 && wr[0] == 1 && wr[1] == 6 && wr[2] == 0 && wr[3] == 0x20 && wr[4] == 0x01 && wr[5] == 0x2C);
+    pass &= check("rtu write 0x06 crc", calculate_crc(wr, 6) == (uint16_t)(wr[6] | (wr[7] << 8)));
+    memcpy(rsp, wr, 8);
+    pass &= check("rtu write echo ok", mb_master_parse_write_rtu(wr, rsp, 8) == 0);
+    rsp[5] ^= 0x01; rtu_crc(rsp, 8);
+    pass &= check("rtu write echo value differs -> -4", mb_master_parse_write_rtu(wr, rsp, 8) == -4);
+    memcpy(rsp, wr, 8); rsp[7] ^= 0xFF;
+    pass &= check("rtu write bad crc -> -1", mb_master_parse_write_rtu(wr, rsp, 8) == -1);
+    rsp[0] = 1; rsp[1] = 0x86; rsp[2] = 2; rtu_crc(rsp, 5);
+    pass &= check("rtu write exception -> -2", mb_master_parse_write_rtu(wr, rsp, 5) == -2);
+    memcpy(rsp, wr, 8); rsp[0] = 3; rtu_crc(rsp, 8);
+    pass &= check("rtu write wrong unit -> -3", mb_master_parse_write_rtu(wr, rsp, 8) == -3);
+
+    set_reg(&r, 1, MB_READ_HOLDING_REGISTERS, 0x0030, FLOAT_TYPE, 1.0f);
+    n = mb_master_build_write_rtu(&r, 1.5, wr, sizeof(wr));
+    pass &= check("rtu write 0x10 float: 13 bytes", n == 13 && wr[1] == 0x10 && wr[5] == 2 && wr[6] == 4);
+    {
+        uint8_t ack[8] = { 1, 0x10, 0x00, 0x30, 0x00, 0x02, 0, 0 };
+
+        rtu_crc(ack, 8);
+        pass &= check("rtu write 0x10 ack (addr, count) ok", mb_master_parse_write_rtu(wr, ack, 8) == 0);
+    }
+    set_reg(&r, 1, MB_READ_COILS, 0x0004, BOOL_TYPE, 1.0f);
+    n = mb_master_build_write_rtu(&r, 1, wr, sizeof(wr));
+    pass &= check("rtu write 0x05 coil on", n == 8 && wr[1] == 5 && wr[4] == 0xFF && wr[5] == 0x00);
+    set_reg(&r, 1, MB_READ_INPUT_REGISTERS, 0x0004, UINT16_TYPE, 1.0f);
+    pass &= check("rtu write to read-only func rejected", mb_master_build_write_rtu(&r, 1, wr, sizeof(wr)) < 0);
+    set_reg(&r, 1, MB_READ_HOLDING_REGISTERS, 0x0004, UINT16_TYPE, 1.0f);
+    pass &= check("rtu write value out of range rejected", mb_master_build_write_rtu(&r, 70000, wr, sizeof(wr)) < 0);
+    pass &= check("rtu write small buffer rejected", mb_master_build_write_rtu(&r, 1, wr, 8) < 0);
+    return pass;
+}
+
 static void mb_master_test(int argc, char **argv)
 {
     int pass = 1;
@@ -237,6 +324,7 @@ static void mb_master_test(int argc, char **argv)
     pass &= test_extract();
     pass &= test_read_frame();
     pass &= test_write();
+    pass &= test_rtu();
     rt_free(regs);
     regs = NULL;
     rt_kprintf("mb_master_test: %s\n", pass ? "ALL PASS" : "FAILED");

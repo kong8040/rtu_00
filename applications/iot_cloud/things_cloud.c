@@ -14,7 +14,7 @@
 
 /* 缓冲是静态的，只有 mqtt 任务调用 */
 static char push_buf[PUSH_BUF_SIZE];
-static things_ext_handler_t ext_handler;
+static things_ext_handler_t ext_handlers[THINGS_MAX_EXT_HANDLER];
 
 static uint8_t clamp_cnt(int n)
 {
@@ -282,9 +282,27 @@ int things_pack_state(const things_state_t *s, char *buf, int size)
     return (int)strlen(buf);
 }
 
-void things_set_ext_handler(things_ext_handler_t h)
+int things_set_ext_handler(things_ext_handler_t h)
 {
-    ext_handler = h;
+    int i;
+
+    if(h == NULL)
+    {
+        return -1;
+    }
+    for(i = 0; i < THINGS_MAX_EXT_HANDLER; i++)
+    {
+        if(ext_handlers[i] == h)
+        {
+            return 0;
+        }
+        if(ext_handlers[i] == NULL)
+        {
+            ext_handlers[i] = h;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 /* 严格解析 DO<数字>，后面不能有别的字符 */
@@ -317,7 +335,7 @@ static int parse_do_key(const char *key, int *ch)
 /* 返回 0 表示已执行 */
 static int apply_one(const char *key, double value)
 {
-    int ch;
+    int ch, i, handled_by_some = 0;
 
     if(parse_do_key(key, &ch) == 0)
     {
@@ -329,9 +347,18 @@ static int apply_one(const char *key, double value)
         }
         return 0;
     }
-    if(ext_handler != NULL)
+    /* 其他键依次交给扩展回调（Modbus 主站点位），第一个处理成功的为准 */
+    for(i = 0; i < THINGS_MAX_EXT_HANDLER && ext_handlers[i] != NULL; i++)
     {
-        return ext_handler(key, value);
+        if(ext_handlers[i](key, value) == 0)
+        {
+            return 0;
+        }
+        handled_by_some = 1;
+    }
+    if(handled_by_some)
+    {
+        return -1;
     }
     LOG(INFO, "cloud key %s ignored\n", key);
     return -1;

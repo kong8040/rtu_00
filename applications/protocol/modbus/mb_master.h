@@ -9,7 +9,7 @@
 
 /*
  * Modbus 主站的帧划分、取值换算、请求组包和应答解析，纯逻辑，不碰网络和系统。
- * 目前只做 TCP（MBAP）；RTU 的帧头帧尾以后在这里补。
+ * TCP（MBAP）和 RTU（站号 + PDU + CRC）两种帧都有组包和解析，PDU 部分共用。
  *
  * 支持的点位：
  *   功能码 1、2（线圈、离散输入）：BOOL_TYPE，一位一个点
@@ -79,5 +79,27 @@ int mb_master_build_write(const register_cfg_t *r, double value, uint16_t tid, u
  * -2 从站返回异常；-3 事务号、单元标识或功能码对不上；-4 地址或数量（回显值）对不上
  */
 int mb_master_parse_write(const uint8_t *req, const uint8_t *rsp, uint16_t rsp_len);
+
+/* ---- RTU：站号 + PDU + CRC（低字节在前），没有事务号，靠站号和功能码对应 ---- */
+
+/* 组读请求，固定 8 字节。返回长度，参数错误返回 -1 */
+int mb_master_build_read_rtu(const mb_poll_t *f, uint8_t *buf, int size);
+
+/*
+ * 解析读应答（buf 是按帧间隔收下来的完整一帧）。成功时 *data 指向数据部分、*data_len 是字节数。
+ * 返回：0 成功；-1 长度不够或 CRC 错；-2 从站返回异常（异常码在 buf[2]）；
+ *       -3 站号或功能码对不上；-4 字节数和请求的数量对不上
+ */
+int mb_master_parse_read_rtu(const mb_poll_t *f, const uint8_t *buf, uint16_t len,
+                             const uint8_t **data, uint16_t *data_len);
+
+/* 组写请求（编码规则同 mb_master_build_write）。size 不得小于 MB_MASTER_WRITE_SIZE。返回值同 mb_master_build_write */
+int mb_master_build_write_rtu(const register_cfg_t *r, double value, uint8_t *buf, int size);
+
+/*
+ * 核对写应答：req 是 mb_master_build_write_rtu 组出的请求。返回：0 成功；-1 长度不对或 CRC 错；
+ * -2 从站返回异常；-3 站号或功能码对不上；-4 地址或数量（回显值）对不上
+ */
+int mb_master_parse_write_rtu(const uint8_t *req, const uint8_t *rsp, uint16_t rsp_len);
 
 #endif

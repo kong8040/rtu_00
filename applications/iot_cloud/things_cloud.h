@@ -36,7 +36,9 @@ int things_pack_state(const things_state_t *s, char *buf, int size);
 
 /* 其他键（不是 DO）的处理回调：返回 0 表示已执行，非 0 表示没有执行 */
 typedef int (*things_ext_handler_t)(const char *key, double value);
-void things_set_ext_handler(things_ext_handler_t h);
+/* 最多挂 THINGS_MAX_EXT_HANDLER 个（TCP 主站、串口主站各一个），下发时依次尝试，第一个返回 0 的算处理。重复挂同一个函数只算一次。返回 0 成功，-1 挂满了 */
+#define THINGS_MAX_EXT_HANDLER  3
+int things_set_ext_handler(things_ext_handler_t h);
 
 /* 处理云端下发的一包 JSON，payload 不要求以 0 结尾。返回成功执行的项数；解析失败或太长返回负数 */
 int things_handle_push(const char *payload, int len);

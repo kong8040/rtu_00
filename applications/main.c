@@ -13,6 +13,7 @@
 #include "bll/mqtt_bll.h"
 #include "bll/condition_control.h"
 #include "bll/mb_master_bll.h"
+#include "bll/mb_serial_master_bll.h"
 #include "bll/idle_bll.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
@@ -85,6 +86,14 @@ int main(void)
     if(ret != 0)
     {
         LOG(ERR, "init_serial_port_bll failed (%d)\n", ret);
+    }
+
+    /* 串口 Modbus 主站：mode 为 MASTER_MODE 的业务口，要在 init_serial_port_bll 之后（端口已打开），
+     * 同样要在空闲任务之前创建，让它先注册软件看门狗 */
+    ret = init_mb_serial_master_bll();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_mb_serial_master_bll failed (%d)\n", ret);
     }
 
     /* MQTT 上云：配置里没有启用时直接返回 0，要在空闲任务之前创建，让它先注册软件看门狗 */
