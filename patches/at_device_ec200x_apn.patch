@@ -1,0 +1,26 @@
+diff --git a/class/ec200x/at_device_ec200x.c b/class/ec200x/at_device_ec200x.c
+index edd08b6..5d4655a 100644
+--- a/class/ec200x/at_device_ec200x.c
++++ b/class/ec200x/at_device_ec200x.c
+@@ -949,6 +949,21 @@ static void ec200x_init_thread_entry(void *parameter)
+             goto __exit;
+         }
+ 
++        /* Set the APN (private-network cards). cellular_apn_command is provided by the application
++         * (board/ports/cellular); it returns 0 when no APN is configured, then nothing is sent */
++        {
++            extern int cellular_apn_command(char *buf, int size);
++            char apn_cmd[96];
++
++            if (cellular_apn_command(apn_cmd, sizeof(apn_cmd)) > 0)
++            {
++                if (at_obj_exec_cmd(device->client, resp, "%s", apn_cmd) != RT_EOK)
++                {
++                    LOG_W("%s device set APN failed, keep the module's current APN.", device->name);
++                }
++            }
++        }
++
+         /* Deactivate context profile */
+         resp = at_resp_set_info(resp, RESP_SIZE, 0, rt_tick_from_millisecond(40*1000));
+         if (at_obj_exec_cmd(device->client, resp, "AT+QIDEACT=1") != RT_EOK)

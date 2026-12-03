@@ -15,6 +15,7 @@
 #include "bll/mb_master_bll.h"
 #include "bll/mb_serial_master_bll.h"
 #include "bll/idle_bll.h"
+#include "cellular.h"
 
 /* config.h 中声明，上位机读取版本时使用 */
 char version[20] = "v1.00";
@@ -36,6 +37,9 @@ int main(void)
     {
         LOG(INFO, "config: some parts use default values\n");
     }
+
+    /* 4G 专用卡的 APN：为空不设置，填写了由 4G 初始化线程在激活数据通道之前发 AT+QICSGP */
+    cellular_set_apn(apn_cfg.apn, apn_cfg.user, apn_cfg.password);
 
     ret = sys_time_init();
     if(ret != 0)

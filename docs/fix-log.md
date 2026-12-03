@@ -1297,3 +1297,31 @@
 | 10000（配置上限） | 10041~10059ms，连续 4 次 | 正确，期间没有复位（复位会让注入的延时消失，应答变快） |
 
 **局限**：只在控制台串口上测，UART2 的 RS485 上没验证；延时期间同一个任务上的配置口也被推迟；没有测广播请求（不应答所以不延时，逻辑上不涉及）。
+
+---
+
+## 29. 4G 专用卡 APN 配置 apn_cfg（已修改，板上验证命令生效；真正的专网卡没有验证；提交号待补）
+
+**问题**：配置里有 `apn_cfg`（APN、用户名、密码，各 20 字节），上位机也有这一项，但没有任何代码使用它。at_device 的 EC200X 驱动初始化流程是 `AT+QIDEACT=1` 后直接 `AT+QIACT=1`，中间不设置 APN，用的是模块里已有的值。现场用 APN 专网卡（物联网专用卡）时连不上。实测模块当前 `AT+QICSGP=1` 是 `"cmnet"`、无用户名密码、认证 0，运营商 CHN-CT，4G 能拿到 IP。
+
+**已确认的决定（用户，2026-12-04）**：默认是空，填写了就按填写的配置发 AT 指令。
+
+**修改**
+
+1. `board/ports/cellular/cellular.c`：新增 `cellular_set_apn(apn, user, password)` 和 `cellular_apn_command(buf, size)`。APN 为空不发命令；非空组 `AT+QICSGP=1,1,"APN","用户名","密码",认证`，用户名或密码非空时认证为 3（PAP 或 CHAP），都为空时为 0；字段里有双引号、回车换行或不可打印字符的整条不发并打日志。
+2. `packages/at_device-latest/class/ec200x/at_device_ec200x.c`：在 `AT+QIDEACT=1` 之前调用 `cellular_apn_command`，有内容就发这条命令；失败只记警告，不中断初始化。这是 packages 里的改动，保存成 `patches/at_device_ec200x_apn.patch` 并在 `porting-notes.md`、`packages.lock.md` 登记。
+3. `main` 在 `config_init` 之后调用 `cellular_set_apn`（4G 初始化线程要 15 秒以上才走到这一步，来得及）。
+4. **行为变化**：`apn_cfg.apn` 默认为空，默认行为不变；填写后每次 4G 初始化都会先设置 APN。模块把 APN 存在自己的非易失存储里，所以把 APN 清空后模块仍保持上一次设置的值，不会自动恢复。
+
+**验证（板上，Keil 0 错误、13 个警告，警告数不变）**：J-Link 在 `cellular_set_apn` 入口往 RAM 写 `apn_cfg`（Flash 没动），开机后等 4G 初始化完成，用 `cell_at AT+QICSGP=1` 回读模块里的值。测试前模块原值 `"cmnet","","",0`，运营商 CHN-CT。
+
+| 场景 | 配置 | 模块里的 APN（`AT+QICSGP=1` 回读） | 4G |
+|---|---|---|---|
+| B：带用户名密码 | `cmnet` / `u1` / `p1` | `"cmnet","u1","p1",3`（命令发出，认证 3） | 数据通道重新激活，拿到新 IP，`egress_test` ALL PASS |
+| D：APN 为空 | 空（用户名密码随便填） | 保持 B 的值（没有发命令） | 正常 |
+| C：APN 含双引号 `a"b` | 非法 | 保持 B 的值（整组忽略） | 正常 |
+| A：只填 APN | `cmnet` / 空 / 空 | `"cmnet","","",0`（用户名密码清空，认证 0），恢复成测试前原值 | 正常，`egress_test` ALL PASS |
+
+最后普通复位（配置为空）模块仍是 `"cmnet","","",0`，说明空配置不动模块。
+
+**局限**：没有真正的物联网专用卡，**专网注册没有验证**；`cmnet` 是模块原值，设成与现网一致，没有验证「APN 错了」时初始化的表现（驱动会重试 5 次后放弃，4G 起不来）；APN、用户名、密码各只支持可打印 ASCII、不含双引号和反斜杠；认证方式固定 PAP 或 CHAP，不能单选；改了 APN 要重启才生效。

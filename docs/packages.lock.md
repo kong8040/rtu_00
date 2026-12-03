@@ -28,3 +28,11 @@
 - HAL 包里自带旧版以太网驱动 `Src/Legacy/stm32f4xx_hal_eth.c` 和 `Inc/Legacy/stm32f4xx_hal_eth_legacy.h`。HAL 包的 SConscript 在 `BSP_USING_ETH` 且 `BSP_ETH_LEGACY_MODULE_ENABLED` 时编译 Legacy 版本。5.3.0 自带的 `drv_eth.c` 用的是旧接口，所以走 Legacy。这条路目前还没有编译验证。
 - 后续新增的包（kawaii-mqtt、at_device 等）装好后，把 commit 补进上面的表。
 - 如果要改 `packages/` 里的文件，不要直接改。把改动保存成 `patches/*.patch`，并在 `porting-notes.md` 里登记，因为 `pkgs --update` 会覆盖。
+
+## 对 packages 的补丁
+
+| 补丁 | 作用 | 对应包 commit |
+|---|---|---|
+| `patches/at_device_ec200x_apn.patch` | EC200X 初始化流程里，在 `AT+QIDEACT=1` 之前调用应用提供的 `cellular_apn_command()`，有内容就发 `AT+QICSGP`（4G 专用卡 APN，见 fix-log 第 29 节） | AT_DEVICE 846865f |
+
+`pkgs --update` 或重新拉取 packages 后，在 `packages/at_device-latest` 里用 `git apply ../../patches/at_device_ec200x_apn.patch` 重新打上；补丁依赖 `board/ports/cellular/cellular.c` 里的 `cellular_apn_command`。

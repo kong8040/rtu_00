@@ -257,3 +257,7 @@ rtu_s 的 data_pool 是扁平的「字符串 key → data_t 指针」hashmap，k
 - Legacy ETH 编译是否通过。
 - DMA 流是否冲突（UART1/2/4 开 DMA 时对照 dma_config.h）。
 - 已确认：外部 Flash JEDEC ID 为 EF 40 17（Winbond W25Q64，8MB）。
+
+## packages 补丁登记
+
+- `patches/at_device_ec200x_apn.patch`：改 `packages/at_device-latest/class/ec200x/at_device_ec200x.c`，在激活数据通道之前发应用提供的 APN 设置命令。改动位于 packages 里，`pkgs --update` 会覆盖，要重新打补丁，见 `docs/packages.lock.md`。

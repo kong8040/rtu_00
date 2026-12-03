@@ -17,10 +17,63 @@
 #include <at_device_ec200x.h>
 #include <netdev.h>
 #include "board_gpio.h"
+#include "cellular.h"
 
 #define CELLULAR_NETDEV_NAME   "ec800"
 #define CELLULAR_AT_CLIENT     "uart4"
 #define CELLULAR_RECV_LINE_NUM 512
+
+#define APN_FIELD_SIZE   24     /* 配置里每项 20 字节，留余量 */
+
+static char apn_text[APN_FIELD_SIZE];
+static char apn_user[APN_FIELD_SIZE];
+static char apn_pwd[APN_FIELD_SIZE];
+static volatile int apn_valid;
+
+/* 字段里不能有双引号、反斜杠和不可打印字符，否则拼出来的 AT 命令会被破坏 */
+static int apn_field_ok(const char *s)
+{
+    for (; *s != '\0'; s++)
+    {
+        if (*s == '"' || *s == '\\' || *s < 0x20 || *s > 0x7E)
+            return 0;
+    }
+    return 1;
+}
+
+void cellular_set_apn(const char *apn, const char *user, const char *password)
+{
+    apn_valid = 0;
+    if (apn == RT_NULL || apn[0] == '\0')
+        return;
+    if (user == RT_NULL)
+        user = "";
+    if (password == RT_NULL)
+        password = "";
+    if (!apn_field_ok(apn) || !apn_field_ok(user) || !apn_field_ok(password) ||
+        rt_strlen(apn) >= APN_FIELD_SIZE || rt_strlen(user) >= APN_FIELD_SIZE ||
+        rt_strlen(password) >= APN_FIELD_SIZE)
+    {
+        rt_kprintf("cellular: apn config has illegal characters or is too long, ignored\n");
+        return;
+    }
+    rt_strncpy(apn_text, apn, APN_FIELD_SIZE - 1);
+    rt_strncpy(apn_user, user, APN_FIELD_SIZE - 1);
+    rt_strncpy(apn_pwd, password, APN_FIELD_SIZE - 1);
+    apn_valid = 1;
+}
+
+int cellular_apn_command(char *buf, int size)
+{
+    int n, auth;
+
+    if (!apn_valid || buf == RT_NULL || size <= 0)
+        return 0;
+    auth = (apn_user[0] != '\0' || apn_pwd[0] != '\0') ? 3 : 0;
+    n = rt_snprintf(buf, size, "AT+QICSGP=1,1,\"%s\",\"%s\",\"%s\",%d",
+                    apn_text, apn_user, apn_pwd, auth);
+    return (n > 0 && n < size) ? n : 0;
+}
 
 static void cellular_power_ctrl(int is_on)
 {

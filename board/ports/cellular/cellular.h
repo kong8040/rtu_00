@@ -1,0 +1,21 @@
+#ifndef _CELLULAR_H_
+#define _CELLULAR_H_
+
+/*
+ * 4G 模块的 APN 设置（物联网专用卡用）。
+ *
+ * 配置里 APN 为空表示不设置，模块用自己已有的值；填写后，4G 初始化时在激活数据通道
+ * （AT+QIACT）之前发 AT+QICSGP=1,1,"APN","用户名","密码",认证方式。
+ * 认证方式：用户名或密码非空为 3（PAP 或 CHAP），都为空为 0。
+ * 模块把 APN 存在自己的非易失存储里，所以把 APN 清空后模块仍保持上一次设置的值。
+ * 4G 初始化线程要十几秒才走到设置 APN 这一步，所以开机后尽早调用 cellular_set_apn 即可。
+ */
+
+/* 记下 APN、用户名、密码。apn 为空（或 NULL）表示不设置；任何一项含双引号、反斜杠、
+ * 回车换行或不可打印字符时整组忽略并打日志 */
+void cellular_set_apn(const char *apn, const char *user, const char *password);
+
+/* 供 at_device 的 EC200X 驱动调用：把要发的 AT 命令写进 buf。返回命令长度；0 表示不需要发 */
+int cellular_apn_command(char *buf, int size);
+
+#endif
