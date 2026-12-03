@@ -34,4 +34,7 @@ void net_egress_unlock(void);
 /* 当前配置下选出的出口名，没有可用出口返回 NULL。不加锁，诊断用 */
 const char *net_egress_pick_name(void);
 
+/* 当前配置下选出的出口是不是 4G（ec800）。没有可用出口或选出的是以太网返回 0 */
+int net_egress_pick_is_cellular(void);
+
 #endif

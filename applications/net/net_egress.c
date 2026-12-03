@@ -120,3 +120,10 @@ const char *net_egress_pick_name(void)
 
     return dev != NULL ? dev->name : NULL;
 }
+
+int net_egress_pick_is_cellular(void)
+{
+    struct netdev *dev = pick();
+
+    return dev != NULL && dev == netdev_get_by_name(CELLULAR_NAME);
+}

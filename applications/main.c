@@ -7,6 +7,7 @@
 #include "base/ai.h"
 #include "net/net_if.h"
 #include "net/net_egress.h"
+#include "net/ntp_sync.h"
 #include "bll/udp_bll.h"
 #include "bll/tcp_server_bll.h"
 #include "bll/serial_port_bll.h"
@@ -90,6 +91,13 @@ int main(void)
     if(ret != 0)
     {
         LOG(ERR, "init_serial_port_bll failed (%d)\n", ret);
+    }
+
+    /* NTP 校时：开机联网后校一次，会退出的短任务；要在 net_egress_init 之后 */
+    ret = init_ntp_sync();
+    if(ret != 0)
+    {
+        LOG(ERR, "init_ntp_sync failed (%d)\n", ret);
     }
 
     /* 串口 Modbus 主站：mode 为 MASTER_MODE 的业务口，要在 init_serial_port_bll 之后（端口已打开），

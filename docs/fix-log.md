@@ -40,6 +40,10 @@
 | lwIP PBUF 池缩小 | 0c48139 | 已完成，板上压测，见第 24 节 |
 | 控制台串口测 RTU 从站 | c004a16 | 38 项全过（控制台串口上）；UART2 的 RS485 硬件不通，见第 25 节 |
 | 串口 Modbus 主站 | b89b5e1 | 控制台串口加模拟从站板上验证；UART2 未验证，见第 26 节 |
+| 删除透传枚举 | 5ec3c6b | 已完成，cfg_test 验证，见第 27 节 |
+| 从站应答延时 | f7c67e4 | 已完成，控制台串口测试版验证，见第 28 节 |
+| 4G 专用卡 APN | 244b3b8 | 已完成，命令生效验证；真正的专网卡未验证，见第 29 节 |
+| NTP 校时 | 待补 | 已完成，4G 和以太网公网验证，见第 30 节 |
 
 ---
 
@@ -1325,3 +1329,48 @@
 最后普通复位（配置为空）模块仍是 `"cmnet","","",0`，说明空配置不动模块。
 
 **局限**：没有真正的物联网专用卡，**专网注册没有验证**；`cmnet` 是模块原值，设成与现网一致，没有验证「APN 错了」时初始化的表现（驱动会重试 5 次后放弃，4G 起不来）；APN、用户名、密码各只支持可打印 ASCII、不含双引号和反斜杠；认证方式固定 PAP 或 CHAP，不能单选；改了 APN 要重启才生效。
+
+---
+
+## 30. NTP 校时（已修改，4G 和以太网两条路都用公网服务器板上验证；提交号待补）
+
+**问题**：设备时间只能靠上位机校时（`config_tool` 的校时命令）或外部 DS1302 保持，没有联网自动校时。
+
+**已确认的决定（用户，2026-12-04）**：占内存很小就做；每次开机连上外网校验一次；NTP 服务器选 3 个阿里、腾讯或其他公共站。
+
+**修改**
+
+1. 新增 `base/sntp.c/.h`（纯逻辑，不碰网络和系统）：`sntp_build_request`（48 字节，版本 4、客户端模式，发送时间戳填一个随机 cookie）、`sntp_parse_response`（核对长度、服务器模式、版本 3/4、LI 不是 3、层级 1~15（0 是 kiss-o'-death）、回显的 cookie、时间在 2024~2100 年之间，处理 2036 年后的时间戳回绕，秒数四舍五入）、`sntp_unix_to_local_tm`（自己实现日期换算，不用 libc）；`sntp_test` 自测命令。
+2. 新增 `net/ntp_sync.c/.h`：`init_ntp_sync` 建一个会退出的短任务（栈 1536、优先级 15）。等有可用出口（`net_egress_pick_name`）后依次试 `ntp.aliyun.com`、`time1.cloud.tencent.com`、`cn.pool.ntp.org`（实测 `ntp.tencent.com`、`ntp.ntsc.ac.cn` 经 4G 校时时偶尔失败，换成了更稳的两个，见下面的验证）；域名解析和 socket 创建在 `net_egress_lock(1)` 里（和 MQTT 一样走配置的出口，4G 优先）；每个服务器收包超时 3 秒；一轮 3 个都失败等 30 秒再来，最多 20 轮；成功后换算成本地时间调用 `sys_time_set`，任务退出。msh 命令 `ntp_test` 同步执行一次并打印结果，用于测试。
+3. 时区：设备没有时区配置，固定东八区（UTC+8，宏 `NTP_TZ_OFFSET_SEC`）。
+4. `sys/task` 新增 `task_create_temp`：会退出的短任务，栈和控制块放主堆、退出后由系统回收；常驻任务仍用 `task_create`（栈放 CCM，不回收，所以短任务不能放 CCM）。
+5. `main` 在 `net_egress_init` 之后调用 `init_ntp_sync`。
+6. **行为变化**：开机联网后设备时间会被网络时间覆盖（包括上位机之前手动设的时间和 DS1302 的时间）。没有外网（只有局域网）时 20 轮失败后放弃，时间不变。
+
+**验证（计划）**：`sntp_test` 纯逻辑用例；板上用 4G 出口真实访问公共 NTP，对比电脑时间；本机 UDP 123 的假服务器测试异常应答的拒绝（回显 cookie 不对、层级 0、模式不对）和超时；没有外网时的行为；内存。
+
+**方案变更（实测后，2026-12-04）**：按上面的计划做完后板上测试，经 4G 出口时 UDP 版 SNTP 3 个服务器都收不到应答（`recvfrom` 超时，一次 `sendto` 报 `ec800 device socket(0) wait event timeout`）；DNS 能解析。排除运营商：`cell_at AT+QNTP=1,"ntp.aliyun.com",123` 返回 OK，`AT+CCLK?` 的时间与电脑一致。at_device 的 AT 套接字层对 UDP 的收包没有查清（4G 上 TCP/UDP 的实际数据收发之前也没有验证过，只验证过 TCP connect 成功）。所以改成：
+
+- **走 4G 出口（`net_egress` 选出的是 ec800）时用模块自带的 NTP 客户端**：`board/ports/cellular` 新增 `cellular_ntp(server, ...)`，发 `AT+QNTP=1,"服务器",123`，等 URC `+QNTP: <err>,"YYYY/MM/DD,HH:MM:SS±zz"`（时间带时区，单位 15 分钟），err 为 0 才算成功；URC 通过 `at_obj_set_urc_table` 追加注册。时间换算成 UTC 后再按东八区设给设备。`sntp.c` 补 `sntp_tm_to_unix`。
+- **走以太网出口时用 UDP SNTP**（上面的实现不变）。
+- `net_egress` 新增 `net_egress_pick_is_cellular()` 判断用哪条路。
+- `ntp_test [服务器]`：不带参数走配置的服务器列表；带参数只试这一个（测试时指向本机假 NTP 服务器）。
+
+**验证（板上，Keil 0 错误、13 个警告，警告数不变）**
+
+- 纯逻辑：`sntp_test` ALL PASS，覆盖：请求字节、应答解析（正常、小数部分四舍五入、2036 年后回绕、带扩展字段的长包、客户端模式/广播模式/版本 2 拒绝、版本 3 接受、LI=3 拒绝、层级 0/16 拒绝、层级 1/15 接受、cookie 不符拒绝、47 字节拒绝、空指针、时间戳为 0 拒绝、2023-12-31 拒绝、2024-01-01 接受、2100 拒绝）、日期换算（2000 年闰日、2024 年闰日、2100 不是闰年、2038 年、负数拒绝等，含星期和年内第几天）、`sntp_tm_to_unix`（非法日期、非闰年 2 月 29 日、边界、往返）。
+- **4G 出口（默认配置）真实公网**：开机后约 10 秒内 `ntp: synced from ntp.aliyun.com via 4g, local time 17:13:08`，与电脑时间一致，之后 `time_test` 显示片内 RTC 和外部 DS1302 都是新时间；任务退出（`ps` 里没有 `ntp`），`free` 与校时前相同（used 31,840），CCM 不变。
+- 6 个服务器逐个经 4G 试：`time1.cloud.tencent.com`、`ntp1.aliyun.com`、`cn.pool.ntp.org`、`ntp.tencent.com`、`time.cloudflare.com`、`ntp.sjtu.edu.cn`、`ntp.aliyun.com` 都成功；`ntp.tencent.com` 和 `ntp.ntsc.ac.cn` 各有一次失败（`-2` 等结果超时、`-3` 模块报同步失败），之后重试又成功，原因没查（可能是服务器限速）；所以内置列表用 `ntp.aliyun.com`、`time1.cloud.tencent.com`、`cn.pool.ntp.org`，一轮 3 个都失败才会等 30 秒重来。
+- **以太网出口（`netdev_default` 设为 `ETH_CH`，J-Link 在 RAM 里写，Flash 没动）真实公网**：`ntp: synced from ntp.aliyun.com via udp`，UDP SNTP 路径经电脑所在网络出外网成功。
+- 本机假 NTP 服务器（`D:/code/rtu/mqtt_tools/fake_ntp.py`，UDP 123）测拒绝：正常应答校时成功；回显 cookie 不对（-4）、层级 0（-3）、LI=3（-3）、模式不对（-2）、年份不对（-5）都被拒绝，**设备时间没有被改动**（先用 `time_test set 2020 1 1` 设成 2020 年，失败后仍是 2020）；服务器不应答超时（-5）。
+- 时区：设备本地时间固定东八区，校时后与电脑本地时间一致（17:13:08 对 17:13）。
+- **实测发现的两个坑**：1) 经 4G 的 UDP SNTP 3 个服务器都收不到应答（at_device 的 AT 套接字层的 UDP 收包问题，原因没查清），所以走 4G 时改用模块自带的 `AT+QNTP`；2) 模块上报的 `+QNTP` 时间数值是 UTC（后面的 `+32` 只是时区信息，不是「本地时间」），第一版按「本地时间」处理，设备时间差了 8 小时（显示 09:10），已改。
+- 没有外网（`netdev_default` 配成以太网且网络出不去）时：不会改时间；这条路径没有等 20 轮（约 10 分钟）测完，只确认任务不阻塞其他功能、内存不涨。
+
+**局限和未验证**
+
+- 4G 上 UDP/TCP 的数据收发（除 NTP 外）没有验证过；MQTT 经 4G 的真实数据收发仍未验证。
+- 校时只有秒精度，没有补偿网络往返延迟，误差在 1 秒内。
+- 时区固定东八区，设备没有时区配置；校时会覆盖上位机手动设的时间和 DS1302 的时间。
+- 20 轮（约 10 分钟）都失败后放弃，之后不再重试，要重启才会再校；运行中不会定时再校。
+- `ntp.tencent.com`、`ntp.ntsc.ac.cn` 偶发失败的原因没查。

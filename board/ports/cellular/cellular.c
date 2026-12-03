@@ -75,6 +75,73 @@ int cellular_apn_command(char *buf, int size)
     return (n > 0 && n < size) ? n : 0;
 }
 
+/* ---- 模块自带的 NTP ---- */
+
+#define NTP_WAIT_MS     20000
+
+static struct rt_semaphore ntp_sem;
+static char ntp_text[40];
+static volatile int ntp_err;
+static int ntp_ready;
+
+/* URC：+QNTP: <err>,"YYYY/MM/DD,HH:MM:SS+zz"（时间数值是 UTC，zz 是时区信息，单位 15 分钟） */
+static void urc_qntp(struct at_client *client, const char *data, rt_size_t size)
+{
+    int err = -1;
+    char text[40];
+
+    (void)client;
+    (void)size;
+    text[0] = '\0';
+    rt_sscanf(data, "+QNTP: %d,\"%39[^\"]", &err, text);
+    rt_strncpy(ntp_text, text, sizeof(ntp_text) - 1);
+    ntp_text[sizeof(ntp_text) - 1] = '\0';
+    ntp_err = err;
+    rt_sem_release(&ntp_sem);
+}
+
+static const struct at_urc ntp_urc = { "+QNTP:", "\r\n", urc_qntp };
+
+int cellular_ntp(const char *server, cellular_time_t *out)
+{
+    at_client_t client;
+    at_response_t resp;
+    int ret, n;
+
+    if (server == RT_NULL || out == RT_NULL)
+        return -1;
+    client = at_client_get(CELLULAR_AT_CLIENT);
+    if (client == RT_NULL)
+        return -1;
+    if (!ntp_ready)
+    {
+        rt_sem_init(&ntp_sem, "qntp", 0, RT_IPC_FLAG_FIFO);
+        if (at_obj_set_urc_table(client, &ntp_urc, 1) != RT_EOK)
+            return -1;
+        ntp_ready = 1;
+    }
+    /* 丢掉上一次可能迟到的结果 */
+    while (rt_sem_trytake(&ntp_sem) == RT_EOK)
+    {
+    }
+
+    resp = at_create_resp(128, 0, rt_tick_from_millisecond(5000));
+    if (resp == RT_NULL)
+        return -1;
+    ret = at_obj_exec_cmd(client, resp, "AT+QNTP=1,\"%s\",123", server);
+    at_delete_resp(resp);
+    if (ret != RT_EOK)
+        return -1;
+
+    if (rt_sem_take(&ntp_sem, rt_tick_from_millisecond(NTP_WAIT_MS)) != RT_EOK)
+        return -2;
+    if (ntp_err != 0)
+        return -3;
+    n = rt_sscanf(ntp_text, "%d/%d/%d,%d:%d:%d%d", &out->year, &out->mon, &out->day, &out->hour,
+                  &out->min, &out->sec, &out->tz_quarters);
+    return n == 7 ? 0 : -3;
+}
+
 static void cellular_power_ctrl(int is_on)
 {
     board_lte_power(is_on);

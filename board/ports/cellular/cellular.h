@@ -18,4 +18,18 @@ void cellular_set_apn(const char *apn, const char *user, const char *password);
 /* 供 at_device 的 EC200X 驱动调用：把要发的 AT 命令写进 buf。返回命令长度；0 表示不需要发 */
 int cellular_apn_command(char *buf, int size);
 
+/* 模块自带 NTP 客户端的结果。实测时间数值是 UTC，tz_quarters（单位 15 分钟，东八区为 32）只是模块上报的时区信息，不是「本地时间」 */
+typedef struct
+{
+    int year, mon, day, hour, min, sec;
+    int tz_quarters;
+} cellular_time_t;
+
+/*
+ * 用模块自带的 NTP 客户端向 server 校时（AT+QNTP），等模块上报结果（最多 20 秒）。
+ * 4G 出口校时用它：at_device 的 AT 套接字层经 4G 收不到 UDP 应答。成功返回 0，
+ * 负数失败：-1 模块没有就绪或命令失败，-2 等结果超时，-3 模块报告同步失败或时间格式不对。
+ */
+int cellular_ntp(const char *server, cellular_time_t *out);
+
 #endif

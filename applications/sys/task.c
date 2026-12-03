@@ -74,8 +74,6 @@ static int task_create_ccm(const char *name, void (*entry)(void *), void *arg,
 int task_create(const char *name, void (*entry)(void *), void *arg,
                 uint32_t stack_size, uint8_t priority)
 {
-    rt_thread_t tid;
-
     if(name == NULL || entry == NULL)
     {
         return -1;
@@ -88,6 +86,18 @@ int task_create(const char *name, void (*entry)(void *), void *arg,
     }
     LOG(INFO, "task %s: CCM stack arena unavailable, fall back to heap\n", name);
 
+    return task_create_temp(name, entry, arg, stack_size, priority);
+}
+
+int task_create_temp(const char *name, void (*entry)(void *), void *arg,
+                     uint32_t stack_size, uint8_t priority)
+{
+    rt_thread_t tid;
+
+    if(name == NULL || entry == NULL)
+    {
+        return -1;
+    }
     tid = rt_thread_create(name, entry, arg, stack_size, priority, TASK_TIME_SLICE);
     if(tid == RT_NULL)
     {
