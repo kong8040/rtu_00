@@ -27,6 +27,7 @@
 - **网络出口**（第 22 节，db4bb52）：`net/net_egress`，默认网卡固定 e0，MQTT 建连时临时切到 `system_cfg.netdev_default` 选的出口；`soft_wdg_allow` 放宽建连时的看门狗；关了 `NETDEV_USING_AUTO_DEFAULT`。
 - **掉电检测**（第 23 节，479b910）：`board_vin_mv` + `base/power`，只检测和日志。
 - **lwIP PBUF 池** 16 → 12 个（第 24 节，0c48139）。
+- **串口 Modbus 主站**（第 25、26 节，c004a16、b89b5e1）：`bll/mb_serial_master_bll`（一个任务轮流处理所有主站模式业务口，数据池 key 为 `<通道>.<设备号>.<地址>.<功能码>`，TCP 主站通道 0、串口 `1+端口号`）、`mb_master` 补了 RTU 组包解析、`things_set_ext_handler` 改成最多 3 个回调（**两个主站的 tag 要唯一**）。**只在控制台串口上验证过**：`board/ports/board_uart.c` 的 `BOARD_TEST_BIZ_ON_CONSOLE`（默认 0，提交必须是 0）为 1 时业务口 0 映射到 UART1（COM7），这时 shell 不可用。测试工具在 `D:/code/rtu/mqtt_tools/rtu_serial/`：`rtu_suite.ps1`（RTU 从站 38 项）、`rtu_slave_sim.ps1`（电脑端模拟 RTU 从站，可注入异常码/延迟/坏 CRC/不应答/站号偏移）、`mkmaster.py`（生成 J-Link 往 RAM 写主站配置的脚本）。PowerShell 5 脚本要存成带 BOM 的 UTF-8；`[byte] -shl 8` 会溢出成 0，要先转 `[int]`；结束脚本别按命令行匹配（会杀到自己的 bash）。
 - 板子当前调试 IP 是 **192.168.1.235**（见 memory `debug-ip-235`）；控制台 **COM7**（Xshell 开着会占用）；COM6 是接在 RS485 端子上的 CH340，**UART2 目前不通**，见第 5 节第 11 条。
 - **J-Link 往 RAM 写配置的坑**：不能用 `loadbin` 写 CCM（0x10000000 起）——会复位板子、配置丢失，改用逐字 `w4`；等断点用 `waithalt <毫秒>`，不要 `sleep` 干等（停太久软件看门狗会复位）；新增源文件后要 `scons --target=mdk5` 再 `remove_c99.py`；**`rtconfig.h` 里不能写中文注释**（scons 用 gbk 读它会报 UnicodeDecodeError）。
 - 本机测试工具在仓库外：`D:/code/rtu/mqtt_tools/mini_broker.py`（MQTT broker）、`mini_mb_slave.py`（Modbus TCP 从站，可注入异常）；`build/mbtcp_test.py`、`build/mbtcp_stress.py` 是 Modbus TCP 功能和连接压测（里面的板子 IP 要改成 192.168.1.235）。
@@ -130,11 +131,11 @@
 8. 以太网 MAC 固定 100M 全双工；DHCP 未在有 DHCP 的网络验证。
 9. `hashmap.h` 末尾多余 token 警告保留；`hexstr_to_int` 的 `FFFFFFFF` 与 -1 同值。
 10. 当前 Keil 编译 0 错误、13 个警告（既有类别：hashmap.h 多余 token、socklen_t 重复定义、cwchar；其中 2 个 socklen_t 是新增的 `net_egress.c`、`net_egress_test.c`）。
-11. **UART2 单向不通（2026-12-03 实测，硬件问题，未解决）**：COM6 的 USB-485 转换器接板子 RS485 的 A/B 端子。**电脑 → 板子通**：板子收到完整帧，`mb_rtu_handle` 被调用并产出 6 字节应答，交给了 `board_uart_write`（断点确认）。**板子 → 电脑不通**：转换器的终端电阻拆掉后空闲 A-B 为 4.6V（偏置正常，之前带终端时只有 0.16V，低于 485 接收阈值 200mV）；但**J-Link 把 PD5（TXD）拉低期间 A-B 仍是 4.58~4.65V 不变**（用 `MODER` 核对过窗口内引脚确为输出低），J-Link 往 USART2 DR 连续写 `HELLO-UART2`（约 80 秒）用户的串口工具什么都没收到。结论：板子的 RS485 发送器发送时没有驱动总线，固件没有问题。原理图（只看了文字，没渲染）：PD5 → Pi122U31 隔离 → MAX3485(U26) 的 DI（第 4 脚），DE/RE（第 2、3 脚）并在一起由 Q12(MMBT3904，基极经 R158 1k 接 TXD，集电极经 R157 4.7k 上拉)控制，TXD 为高时发送器关闭、为低时打开；总线偏置 R149~R152 4.7k；RS232 的 SP3232(U27) 是 DNP。**待用户在拉低 PD5 期间以 GND_ISO 为参考量 U26 第 8 脚（VCC，应约 3.3V）、第 4 脚 DI（应约 0V）、第 2/3 脚 DE/RE（应约 3.3V）**，据此判断是隔离芯片 TX 通道、Q12 电路还是 MAX3485/A-B 连接的问题；或者把 CH340 直接接到 PD5/PD6+GND 绕过这块电路，在固件层把 RTU 从站和串口主站测完。已写好的 RTU 测试脚本在 `/tmp/jl/rtu_suite.ps1`（仓库外，PowerShell 5 要存成带 BOM 的 UTF-8，`ExpectReply` 不要接 `Out-Null`）。
+11. **UART2 单向不通（2026-12-03 实测，硬件问题，未解决）**：COM6 的 USB-485 转换器接板子 RS485 的 A/B 端子。**电脑 → 板子通**：板子收到完整帧，`mb_rtu_handle` 被调用并产出 6 字节应答，交给了 `board_uart_write`（断点确认）。**板子 → 电脑不通**：转换器的终端电阻拆掉后空闲 A-B 为 4.6V（偏置正常，之前带终端时只有 0.16V，低于 485 接收阈值 200mV）；但**J-Link 把 PD5（TXD）拉低期间 A-B 仍是 4.58~4.65V 不变**（用 `MODER` 核对过窗口内引脚确为输出低），J-Link 往 USART2 DR 连续写 `HELLO-UART2`（约 80 秒）用户的串口工具什么都没收到。结论：板子的 RS485 发送器发送时没有驱动总线，固件没有问题。原理图（只看了文字，没渲染）：PD5 → Pi122U31 隔离 → MAX3485(U26) 的 DI（第 4 脚），DE/RE（第 2、3 脚）并在一起由 Q12(MMBT3904，基极经 R158 1k 接 TXD，集电极经 R157 4.7k 上拉)控制，TXD 为高时发送器关闭、为低时打开；总线偏置 R149~R152 4.7k；RS232 的 SP3232(U27) 是 DNP。**待用户在拉低 PD5 期间以 GND_ISO 为参考量 U26 第 8 脚（VCC，应约 3.3V）、第 4 脚 DI（应约 0V）、第 2/3 脚 DE/RE（应约 3.3V）**，据此判断是隔离芯片 TX 通道、Q12 电路还是 MAX3485/A-B 连接的问题；或者把 CH340 直接接到 PD5/PD6+GND 绕过这块电路，在固件层把 RTU 从站和串口主站测完。RTU 从站和串口主站的固件逻辑已经在控制台串口上验证完（见 0.1），UART2 的 RS485 硬件问题不挡固件，只是 UART2 上没有验证。测试脚本见 0.1。
 
 ## 6. 下一步计划（按顺序）
 
-1. **UART2 接通后补 Modbus RTU 上板测试**（`mb_slave` RTU 帧层、站号过滤、超长帧丢弃），再做**串口主站**（`mb_master` 逻辑层已有，要写串口收发任务，参考 `bll/mb_master_bll.c`；串口业务线程现在只处理 `SLAVE_MODE`）。
+1. **UART2 的 RS485 硬件排查后补 UART2 上的 RTU 从站和串口主站验证**（固件已在控制台串口上验证过，见 0.1）。原计划：**UART2 接通后补 Modbus RTU 上板测试**（`mb_slave` RTU 帧层、站号过滤、超长帧丢弃），再做**串口主站**（`mb_master` 逻辑层已有，要写串口收发任务，参考 `bll/mb_master_bll.c`；串口业务线程现在只处理 `SLAVE_MODE`）。
 2. 其余固件：按键切换配置口/控制台（用户决定后再做）、收缩栈、测试缓冲用宏关闭、`RT_LWIP_PBUF_POOL_BUFSIZE` 小缓冲（要动不入库的 `rt-thread/`，做成补丁）。
 3. **最后**：上位机同步（见第 5 节第 1 条，含 NTP 校时）、Bootloader（boot 64KB、app 从 0x08010000、升级镜像存 download 分区；上位机串口分支补 DateSend、块改 1024 字节并加应答重发；配置 A/B 双份，`cfg_header_t.seq` 已预留）、AI 数值板上测试。
 4. 遗留：硬件看门狗上线前恢复 WDI 物理连接；开发期可物理断开。
