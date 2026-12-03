@@ -1408,3 +1408,27 @@
 - `main` 里 `init_condition_control` 用 `ENABLE_CONDITION_CONTROL`（默认 0）包起来，`bll/condition_control.c`、`condition_cfg` 配置结构、上位机条件页都保留不动。把宏改成 1 重新编译就会恢复。
 - 验证：`ps` 里没有 `cond`；CCM 栈区 `ccm_info` 由 13,632 降到 12,416（少了一个 1024 字节的栈和控制块）；其他功能不受影响。
 - **行为变化**：第一版固件不运行条件控制，配置里设了规则也不执行；软件看门狗少一个注册项。
+
+---
+
+## 32. 第 8 项「把能验证的都验证」的验证记录（2026-12-04，没有代码改动）
+
+**长按 5 秒恢复默认（第 15 节遗留，已验证）**：J-Link 把 PE6（KEY，低电平有效）临时改成输出拉低约 6.5 秒再松开，`GPIOE_ODR` 读回确认 PE6 为低。板子日志出现 `restore_default: key held 5s, config restored to default, restart`，重启后 e0 地址由 192.168.1.235 回到默认 192.168.1.100（ping 的 TTL=255 确认是板子本身；注意电脑上 192.168.1.100 有一个别的设备的静态 ARP 条目，TTL=64，会让两个 IP 看起来都通，排查时要看 TTL）。测完用 UDP 配置通道（`setip.py`：连接、读偏移 97 的 20 字节、写、提交、重启，各步状态都是 0）把 IP 写回 192.168.1.235，重启后保持。这也补上了第 24 节遗留的「UDP 配置通道没有用合法帧复测」。
+
+**条件控制**：见第 31 节。
+
+**全任务负载下的栈使用率（高水位）**：TCP 主站、MQTT、Modbus TCP 从站、UDP 配置通道、NTP、大包 ping 同时运行，期间 `mbtcp_test.py` 37 项、`mbtcp_stress.py` 300 次连接两遍、MQTT 下行、`ntp_test`、全部自测命令（`mb_master_test`、`pool_test`、`cfg_test`、`sntp_test`、`power_test`、`egress_test`）都通过。之后 `ps` 的栈使用率：ec800 19%、idle_bll 48%、mb_master 37%、mqtt 21%、serial 8%、tcp_srv 42%、udp 20%、ai 19%、io 25%、tshell 36%、at_clnt0 28%、tcpip 55%、etx 16%、erx 32%、sys workq 31%、tidle0 9%、main 33%。堆 used 36,056（峰值 42,896）、available 44,032，CCM 栈区 18,944 / 24,480。**这只是我测过的路径的高水位**：4G 上的 MQTT 数据收发、故障恢复路径没有覆盖，实际峰值可能更高。
+
+**栈收缩（用户第 7 项）的结论：这次不做。** 使用率低的（serial 8%、io 25%、udp 20%、mqtt 21%、main 33%、sys workq 31%、tshell 36%）理论上能收，合计约 6KB；但堆空闲 44KB、CCM 剩约 5.5KB，内存宽裕，而栈溢出是最难排查的故障，测量又没覆盖 4G 路径。如果一定要做，建议只动 serial、io 两个各降到 1024（省 2KB）。等用户决定。
+
+**测试代码的占用（用户第 7 项问「测试缓冲多大」）**：所有 `*_test.o` 的静态数据（`.bss`）合计约 1.5KB（`hex_buf` 541、`mb_master_test` 的 plan 320、`test_loop.tx` 300、`store_test.out` 300 等），大缓冲早已改成运行时 `rt_malloc`。真正占的是测试命令的代码：12 个 `*_test.o` 合计约 49KB Flash（code 38,310 + 只读数据 10,548）。建议加总开关 `ENABLE_SELF_TEST`，发布版设 0 把所有自测命令排除（对 Bootloader 的 448KB 应用空间有用）；这会让发布版没有自测命令，是行为变化，**等用户决定**。
+
+**只能手工操作、我没法做的**
+
+- DS1302 备用电池断电保持：要整机断电几分钟再上电看时间是否保持，还要确认板上是否装了备用电池。
+- 真正断电再上电的 DO 保持（只做了软复位）。
+- 接 9~36V 电源到 VIN 后核对 ÷11 换算和 7V/9V 阈值。
+- UART2 的 RS485 硬件：板子发送时量 MAX3485(U26) 的 DI、DE/RE 脚电压。
+- AI 数值准确度（需要标准信号源）、拔掉 CS1237 时的报错。
+- 硬件看门狗 WDI 的物理连接。
+- 真实云平台；真正的物联网专用卡的专网注册；4G 上 MQTT 的真实数据收发（需要公网可达的 broker）。
