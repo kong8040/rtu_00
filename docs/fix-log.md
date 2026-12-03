@@ -1360,7 +1360,7 @@
 
 - 纯逻辑：`sntp_test` ALL PASS，覆盖：请求字节、应答解析（正常、小数部分四舍五入、2036 年后回绕、带扩展字段的长包、客户端模式/广播模式/版本 2 拒绝、版本 3 接受、LI=3 拒绝、层级 0/16 拒绝、层级 1/15 接受、cookie 不符拒绝、47 字节拒绝、空指针、时间戳为 0 拒绝、2023-12-31 拒绝、2024-01-01 接受、2100 拒绝）、日期换算（2000 年闰日、2024 年闰日、2100 不是闰年、2038 年、负数拒绝等，含星期和年内第几天）、`sntp_tm_to_unix`（非法日期、非闰年 2 月 29 日、边界、往返）。
 - **4G 出口（默认配置）真实公网**：开机后约 10 秒内 `ntp: synced from ntp.aliyun.com via 4g, local time 17:13:08`，与电脑时间一致，之后 `time_test` 显示片内 RTC 和外部 DS1302 都是新时间；任务退出（`ps` 里没有 `ntp`），`free` 与校时前相同（used 31,840），CCM 不变。
-- 6 个服务器逐个经 4G 试：`time1.cloud.tencent.com`、`ntp1.aliyun.com`、`cn.pool.ntp.org`、`ntp.tencent.com`、`time.cloudflare.com`、`ntp.sjtu.edu.cn`、`ntp.aliyun.com` 都成功；`ntp.tencent.com` 和 `ntp.ntsc.ac.cn` 各有一次失败（`-2` 等结果超时、`-3` 模块报同步失败），之后重试又成功，原因没查（可能是服务器限速）；所以内置列表用 `ntp.aliyun.com`、`time1.cloud.tencent.com`、`cn.pool.ntp.org`，一轮 3 个都失败才会等 30 秒重来。
+- 逐个服务器经 4G 试：`ntp.aliyun.com`、`time1.cloud.tencent.com`、`ntp1.aliyun.com`、`cn.pool.ntp.org`、`time.cloudflare.com`、`ntp.sjtu.edu.cn` 都成功；`ntp.tencent.com` 第一次超时（`-2`，等结果超时）、后来再试成功；`ntp.ntsc.ac.cn` 失败一次（`-3`，模块报同步失败），**之后没有重试过**，所以不知道是偶发还是这个服务器经模块一直不行；两个失败的原因都没查。内置列表用 `ntp.aliyun.com`、`time1.cloud.tencent.com`、`cn.pool.ntp.org`，一轮 3 个都失败才会等 30 秒重来。
 - **以太网出口（`netdev_default` 设为 `ETH_CH`，J-Link 在 RAM 里写，Flash 没动）真实公网**：`ntp: synced from ntp.aliyun.com via udp`，UDP SNTP 路径经电脑所在网络出外网成功。
 - 本机假 NTP 服务器（`D:/code/rtu/mqtt_tools/fake_ntp.py`，UDP 123）测拒绝：正常应答校时成功；回显 cookie 不对（-4）、层级 0（-3）、LI=3（-3）、模式不对（-2）、年份不对（-5）都被拒绝，**设备时间没有被改动**（先用 `time_test set 2020 1 1` 设成 2020 年，失败后仍是 2020）；服务器不应答超时（-5）。
 - 时区：设备本地时间固定东八区，校时后与电脑本地时间一致（17:13:08 对 17:13）。
@@ -1373,4 +1373,4 @@
 - 校时只有秒精度，没有补偿网络往返延迟，误差在 1 秒内。
 - 时区固定东八区，设备没有时区配置；校时会覆盖上位机手动设的时间和 DS1302 的时间。
 - 20 轮（约 10 分钟）都失败后放弃，之后不再重试，要重启才会再校；运行中不会定时再校。
-- `ntp.tencent.com`、`ntp.ntsc.ac.cn` 偶发失败的原因没查。
+- `ntp.tencent.com`（第一次超时）和 `ntp.ntsc.ac.cn`（失败一次未重试）的失败原因没查。
