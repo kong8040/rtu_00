@@ -49,13 +49,7 @@ enum
 enum
 {
     SLAVE_MODE = 0,
-    MASTER_MODE,
-    TRANSPARENT_MODE
-};
-enum
-{
-    TRANSPARENT = 0,
-    MBRTU_TO_TCP
+    MASTER_MODE
 };
 enum
 {

@@ -212,7 +212,7 @@ int config_validate(config_blob_t *b)
     for(i = 0; i < MAX_SERIAL_PORT_NUM; i++)
     {
         mb_serial_cfg_t *m = &b->mb_serial_cfg[i];
-        if(m->mode > TRANSPARENT_MODE) return -7;
+        if(m->mode > MASTER_MODE) return -7;
         if(m->slave.addr < 1 || m->slave.addr > 247) return -7;
         if(m->slave.response_delay < 0 || m->slave.response_delay > 10000) return -7;
         if(m->master.polling_interval < 1 || m->master.polling_interval > 3600000) return -7;

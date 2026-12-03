@@ -112,6 +112,12 @@ static int validate_test(void)
 
     memcpy(&b->di_cfg.pulse_mode, &raw, 1);
     pass &= check("bool 2 is normalised to 1", config_validate(b) == 0 && b->di_cfg.pulse_mode == true);
+    config_default(b);
+
+    b->mb_serial_cfg[0].mode = 2;
+    pass &= check("serial mode 2 (removed transparent mode) rejected", config_validate(b) == -7);
+    b->mb_serial_cfg[0].mode = MASTER_MODE;
+    pass &= check("serial master mode accepted", config_validate(b) == 0);
     rt_free(b);
 
     option_default(&o);
