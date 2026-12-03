@@ -115,12 +115,18 @@ int main(void)
         LOG(ERR, "init_mqtt_bll failed (%d)\n", ret);
     }
 
-    /* 条件控制：按配置的规则自动控制 DO，要在空闲任务之前创建，让它先注册软件看门狗 */
+    /*
+     * 条件控制：按配置的规则自动控制 DO。第一版不启用（用户决定，代码保留）：
+     * 把 ENABLE_CONDITION_CONTROL 改成 1 就会创建任务；要在空闲任务之前创建，让它先注册软件看门狗。
+     */
+#define ENABLE_CONDITION_CONTROL    0
+#if ENABLE_CONDITION_CONTROL
     ret = init_condition_control();
     if(ret != 0)
     {
         LOG(ERR, "init_condition_control failed (%d)\n", ret);
     }
+#endif
 
     /* Modbus TCP 主站：配置里没有启用时直接返回 0，同样要在空闲任务之前创建，让它先注册软件看门狗 */
     ret = init_mb_master_bll();
