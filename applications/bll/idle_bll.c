@@ -12,11 +12,12 @@
 #include "config/config_store.h"
 #include "base/indicator.h"
 #include "base/soft_wdg.h"
+#include "base/power.h"
 #include "board_gpio.h"
 #include "board_wdt.h"
 #include "idle_bll.h"
 
-#define IDLE_TASK_STACK         1024
+#define IDLE_TASK_STACK         1536    /* LOG 本身约占 500 字节，1024 实测用到 72% */
 #define IDLE_TASK_PRIORITY      25      /* 比业务任务低：业务任务把它饿住，硬件狗就会复位 */
 #define IDLE_LOOP_MS            250     /* 一圈的时间，也是喂硬件狗的周期 */
 #define LED_TOGGLE_LOOPS        2       /* 每 2 圈（500ms）翻转一次运行灯，1Hz 闪烁 */
@@ -135,6 +136,7 @@ static void idle_task(void *arg)
             indicator_run(led_on);
         }
 
+        power_poll();
         check_timed_restart();
         delay_ms(IDLE_LOOP_MS);
     }
