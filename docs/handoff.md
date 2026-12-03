@@ -1,6 +1,6 @@
 # 会话交接文档
 
-日期 2026-12-03（上一版 2026-11-26，第 0 节「本次会话」之后的内容见下面「2026-12-02~03 新增」）。新会话先读本文件，再按需看另外两份文档：
+日期 2026-12-04（上一版 2026-12-03、2026-11-26，第 0 节「本次会话」之后的内容见下面「2026-12-02~03 新增」）。新会话先读本文件，再按需看另外两份文档：
 
 - **docs/fix-log.md**：问题 → 修改 → 验证的完整台账，**之后每改一项都必须在那里补一条**（这是用户的硬性要求）。
 - **docs/porting-notes.md**：设计决策、环境、各模块的详细记录。
@@ -28,6 +28,14 @@
 - **掉电检测**（第 23 节，479b910）：`board_vin_mv` + `base/power`，只检测和日志。
 - **lwIP PBUF 池** 16 → 12 个（第 24 节，0c48139）。
 - **串口 Modbus 主站**（第 25、26 节，c004a16、b89b5e1）：`bll/mb_serial_master_bll`（一个任务轮流处理所有主站模式业务口，数据池 key 为 `<通道>.<设备号>.<地址>.<功能码>`，TCP 主站通道 0、串口 `1+端口号`）、`mb_master` 补了 RTU 组包解析、`things_set_ext_handler` 改成最多 3 个回调（**两个主站的 tag 要唯一**）。**只在控制台串口上验证过**：`board/ports/board_uart.c` 的 `BOARD_TEST_BIZ_ON_CONSOLE`（默认 0，提交必须是 0）为 1 时业务口 0 映射到 UART1（COM7），这时 shell 不可用。测试工具在 `D:/code/rtu/mqtt_tools/rtu_serial/`：`rtu_suite.ps1`（RTU 从站 38 项）、`rtu_slave_sim.ps1`（电脑端模拟 RTU 从站，可注入异常码/延迟/坏 CRC/不应答/站号偏移）、`mkmaster.py`（生成 J-Link 往 RAM 写主站配置的脚本）。PowerShell 5 脚本要存成带 BOM 的 UTF-8；`[byte] -shl 8` 会溢出成 0，要先转 `[int]`；结束脚本别按命令行匹配（会杀到自己的 bash）。
+- **2026-12-04 新增**（均已提交）：
+  - 串口透传、`MBRTU_TO_TCP` 枚举删除，校验模式上限收到主站（第 27 节）。
+  - 从站 `response_delay` 应答延时（第 28 节）。
+  - 4G 专用卡 APN：`apn_cfg` 非空才发 `AT+QICSGP`，改的是 packages，补丁 `patches/at_device_ec200x_apn.patch`，**`pkgs --update` 后要重新 `git apply`**（第 29 节）。
+  - **NTP 校时**（第 30 节）：开机联网后校一次，`ntp_test [服务器]` 命令；**经 4G 走模块自带的 `AT+QNTP`**（at_device 的 AT 套接字层经 4G 收不到 UDP 应答，原因没查清，**所以 4G 上除 NTP 外的真实数据收发都没验证过**），经以太网走 UDP SNTP；模块上报的 `+QNTP` 时间数值是 UTC；设备固定东八区；`sys/task` 新增 `task_create_temp`（会退出的短任务栈放主堆，常驻任务才放 CCM）。
+  - **条件控制线程第一版关闭**（`main.c` 的 `ENABLE_CONDITION_CONTROL` 默认 0，代码和配置保留；第 31 节），关闭前补验证了小于阈值、跟随、取反、同路覆盖、通道越界。
+  - 长按 5 秒恢复默认已验证（第 32 节）。**测这个会清掉调试 IP**，用 `D:/code/rtu/mqtt_tools/rtu_serial/setip.py <当前IP> <新IP>`（UDP 配置通道：连接、读写偏移 97、提交、重启）写回；电脑上 192.168.1.100 有别的设备的静态 ARP 条目（TTL=64），排查 IP 时看 TTL（板子是 255）。
+  - 测试辅助脚本在 `D:/code/rtu/mqtt_tools/`：`rtu_serial/`（RTU 从站/模拟器、条件控制驱动 DI 的 `mkcond.py`、按键模拟 `key.jlink`、`setip.py`）、`fake_ntp.py`（本机假 NTP 服务器，可注入坏应答）。
 - 板子当前调试 IP 是 **192.168.1.235**（见 memory `debug-ip-235`）；控制台 **COM7**（Xshell 开着会占用）；COM6 是接在 RS485 端子上的 CH340，**UART2 目前不通**，见第 5 节第 11 条。
 - **J-Link 往 RAM 写配置的坑**：不能用 `loadbin` 写 CCM（0x10000000 起）——会复位板子、配置丢失，改用逐字 `w4`；等断点用 `waithalt <毫秒>`，不要 `sleep` 干等（停太久软件看门狗会复位）；新增源文件后要 `scons --target=mdk5` 再 `remove_c99.py`；**`rtconfig.h` 里不能写中文注释**（scons 用 gbk 读它会报 UnicodeDecodeError）。
 - 本机测试工具在仓库外：`D:/code/rtu/mqtt_tools/mini_broker.py`（MQTT broker）、`mini_mb_slave.py`（Modbus TCP 从站，可注入异常）；`build/mbtcp_test.py`、`build/mbtcp_stress.py` 是 Modbus TCP 功能和连接压测（里面的板子 IP 要改成 192.168.1.235）。
@@ -113,8 +121,8 @@
 
 ## 5. 待确认 / 待决定
 
-范围决定（用户，2026-12-03，详见 memory `scope-decisions-1203`）：
-- **不做**：串口透传模式、`MBRTU_TO_TCP`、主站的字符串/WORD_BIT/8 位点位和多槽下行（主站只做简单的 Modbus 主站）、PT100 温度通道（第一版）、浮点点位变化阈值。串口配置里这两个模式枚举还在，设了只会在日志里打「未处理」；是否让配置校验拒绝这两个值，**还没问用户**。
+范围决定（用户，2026-12-03，详见 memory `scope-decisions-1203`；2026-12-04 补充：条件控制第一版关闭线程、NTP 校时做、APN 做、应答延时做、透传枚举已删）：
+- **不做**：（透传枚举已删除）、主站的字符串/WORD_BIT/8 位点位和多槽下行（主站只做简单的 Modbus 主站）、PT100 温度通道（第一版）、浮点点位变化阈值。
 - **最后做**：上位机（含 NTP 校时：上位机校完时间后手动下发一次，固件不做 NTP）、Bootloader、AI 数值板上测试。
 - **AI 上传键名**统一大写（`AI0`，与 `DI0`、`DO0` 一致），已是现状。
 - **调试阶段改配置结构不用递增 `CFG_VER`**（推翻第 18 节旧约定）；大小断言仍要同步；长度对不上时板上配置会回默认，调试 IP 要重写。
