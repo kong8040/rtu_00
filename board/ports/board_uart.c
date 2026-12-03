@@ -3,8 +3,18 @@
 
 #include "board_uart.h"
 
+/*
+ * 测试开关：1 时业务口 0 映射到控制台串口 uart1，用来在 UART2 的 RS485 不通时测业务口逻辑。
+ * 这时 shell 收不到输入、日志和 Modbus 帧混在同一根线上，只用于测试，提交的版本必须是 0。
+ */
+#define BOARD_TEST_BIZ_ON_CONSOLE   0
+
 /* 下标就是端口编号；NULL 表示预留的端口，板子上没有 */
+#if BOARD_TEST_BIZ_ON_CONSOLE
+static const char *uart_name[BOARD_UART_COUNT] = { "uart1", RT_NULL, "uart1" };
+#else
 static const char *uart_name[BOARD_UART_COUNT] = { "uart2", RT_NULL, "uart1" };
+#endif
 static rt_device_t uart_dev[BOARD_UART_COUNT];
 static board_uart_rx_cb_t rx_cb;
 
