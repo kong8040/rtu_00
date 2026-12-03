@@ -119,9 +119,9 @@ int init_io(void)
             option.di_num, option.do_num, BOARD_DI_NUM, BOARD_DO_NUM);
     }
 
-    /* DO：上电后板级层已经全部拉低。只有明确打开掉电保持并读到有效记录才恢复，
+    /* DO：上电后板级层已经全部拉低。只有明确打开保持（HOLD、RESTART_HOLD）并读到有效记录才恢复，
      * 空白的 Flash 读出来是全 1，绝不能当成"全部输出" */
-    if(do_cfg.out_mode == HOLD)
+    if(do_cfg.out_mode == HOLD || do_cfg.out_mode == RESTART_HOLD)
     {
         ret = do_store_open(&store, DO_STORE_PART, 0);
         if(ret == 0)
@@ -141,7 +141,7 @@ int init_io(void)
             LOG(ERR, "open do state store failed (%d), outputs stay off\n", ret);
         }
     }
-    /* NONE_HOLD 和还没有实现的 RESTART_HOLD 都保持上电全关 */
+    /* NONE_HOLD 保持上电全关；RESTART_HOLD 和 HOLD 一样，任何上电都恢复（用户确认） */
 
     /* 脉冲计数 */
     if(di_cfg.pulse_mode)
