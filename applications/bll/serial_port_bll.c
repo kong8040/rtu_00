@@ -20,6 +20,7 @@
 #define SERIAL_WAIT_TIME        2       /* 等每个端口事件的时间，系统节拍数 */
 #define RESET_DELAY_MS          200     /* 应答发出去需要的时间，复位前等一下 */
 #define MB_ADDR_MIN             1
+#define REPLY_DELAY_STEP_MS     100     /* 应答延时的分段长度，每段上报一次软件看门狗 */
 #define MB_ADDR_MAX             247
 
 /* 缓冲是静态的，只有这一个任务使用 */
@@ -55,6 +56,20 @@ static int handle_config_frame(serial_port_mng_t *m)
 }
 
 /* 处理业务口的一帧 Modbus RTU 请求 */
+/* 应答前延时 ms 毫秒，每 100ms 上报一次软件看门狗（配置允许到 10 秒，不能让看门狗判成卡死） */
+static void reply_delay(int ms)
+{
+    int step;
+
+    while(ms > 0)
+    {
+        soft_wdg_report(wdg_id);
+        step = ms > REPLY_DELAY_STEP_MS ? REPLY_DELAY_STEP_MS : ms;
+        delay_ms((uint32_t)step);
+        ms -= step;
+    }
+}
+
 static void handle_biz_frame(uint8_t id, serial_port_mng_t *m)
 {
     int n;
@@ -63,6 +78,8 @@ static void handle_biz_frame(uint8_t id, serial_port_mng_t *m)
                       m->recv_buf, m->recv_len, mb_tx_buf, sizeof(mb_tx_buf));
     if(n > 0)
     {
+        /* 有应答才延时，广播请求不应答也就不延时；延时期间这个任务上的其他端口也被推迟 */
+        reply_delay(mb_serial_cfg[id].slave.response_delay);
         serial_port_send(id, mb_tx_buf, (uint16_t)n);
     }
 }
