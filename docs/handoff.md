@@ -1,6 +1,6 @@
 # 会话交接文档
 
-日期 2026-11-26。新会话先读本文件，再按需看另外两份文档：
+日期 2026-12-03（上一版 2026-11-26，第 0 节「本次会话」之后的内容见下面「2026-12-02~03 新增」）。新会话先读本文件，再按需看另外两份文档：
 
 - **docs/fix-log.md**：问题 → 修改 → 验证的完整台账，**之后每改一项都必须在那里补一条**（这是用户的硬性要求）。
 - **docs/porting-notes.md**：设计决策、环境、各模块的详细记录。
@@ -17,6 +17,19 @@
 - 生成文件不入库：`project.uvoptx`、`project.uvprojx`、`rtthread.bin`、`JLinkLog.txt`、`*.bak`、`build/`、`rt-thread/`、`packages/`。
 - 上位机 `D:/code/rtu/Tool` 是独立 git 仓库，**本次会话没有改上位机**（上次的 `ConfigLink.cs` 等未提交改动仍在，是否提交由用户决定）。Modbus 上位机寄存器布局同步（`ModbusBLL.FillRegList` / `IOStatusViewModel`）仍**未做**，等用户安排。
 - 备份分支 `backup-1123`（指向 89ea233）：保存被撤销的 map_port 重写和 data_pool 原样导入，确定不要了可删。
+
+### 0.1 2026-12-02~03 新增（均已提交，工作区干净）
+
+- **Modbus TCP 主站**（第 18 节，978af3a、f7a3bb3 等）：`protocol/modbus/mb_master`（纯逻辑）、`net/tcp/tcp_client`、`bll/mb_master_bll`；本机从站板上验证。
+- **内存优化**（第 19 节，2309825）：`link.sct` 加 `RW_IRAM2`（CCM 64KB），部分应用静态数据和 `task_create` 的任务栈（`sys/task.c` 24KB 栈区，`ccm_info` 命令）放进 CCM；堆空闲 9KB → 43KB。**CCM 不能被 DMA 访问，串口相关目标文件和 lwIP、以太网缓冲不要放进去。**
+- **数据池上传**（第 20 节，8981986）：主站点位按 tag 放进 MQTT 上行包；变化上传带数据池摘要。
+- **DO 的 `RESTART_HOLD`**（第 21 节，b6cd1d1）：和 `HOLD` 一样，任何上电恢复。
+- **网络出口**（第 22 节，db4bb52）：`net/net_egress`，默认网卡固定 e0，MQTT 建连时临时切到 `system_cfg.netdev_default` 选的出口；`soft_wdg_allow` 放宽建连时的看门狗；关了 `NETDEV_USING_AUTO_DEFAULT`。
+- **掉电检测**（第 23 节，479b910）：`board_vin_mv` + `base/power`，只检测和日志。
+- **lwIP PBUF 池** 16 → 12 个（第 24 节，0c48139）。
+- 板子当前调试 IP 是 **192.168.1.235**（见 memory `debug-ip-235`）；控制台 **COM7**（Xshell 开着会占用）；COM6 是接在 RS485 端子上的 CH340，**UART2 目前不通**，见第 5 节第 11 条。
+- **J-Link 往 RAM 写配置的坑**：不能用 `loadbin` 写 CCM（0x10000000 起）——会复位板子、配置丢失，改用逐字 `w4`；等断点用 `waithalt <毫秒>`，不要 `sleep` 干等（停太久软件看门狗会复位）；新增源文件后要 `scons --target=mdk5` 再 `remove_c99.py`；**`rtconfig.h` 里不能写中文注释**（scons 用 gbk 读它会报 UnicodeDecodeError）。
+- 本机测试工具在仓库外：`D:/code/rtu/mqtt_tools/mini_broker.py`（MQTT broker）、`mini_mb_slave.py`（Modbus TCP 从站，可注入异常）；`build/mbtcp_test.py`、`build/mbtcp_stress.py` 是 Modbus TCP 功能和连接压测（里面的板子 IP 要改成 192.168.1.235）。
 
 ## 0.5 目录分层（2026-11-25 整理完成，新代码必须遵守）
 
@@ -39,11 +52,11 @@
 - 目标：RTU 固件，STM32F407VE，RT-Thread 5.3.0，BSP stm32f407-lckfb-skystar，Keil MDK（armclang V6.23）。
 - 旧代码只参考 `D:/code/rtu/rtu_s`（只读）。`D:/code/rtu/p/applications` 不再参考。上位机 `D:/code/rtu/Tool`（C# WPF，.NET Framework 4.7.2）。原理图 `D:/code/rtu/hardware`（JW02_Sch.pdf、PIN_Define.xlsx；PDF 没有 poppler，可以用 `pdftotext -layout` 提取文字）。
 - Env：`D:/soft/env-windows-v2.0.0/env-windows/.venv/Scripts`（scons、python）。J-Link：`D:/Program Files/SEGGER/JLink_V976`。Keil：`D:/Program Files/Keil_v5/core/UV4/UV4.exe`，armclang 在 `core/ARM/ARMCLANG/bin`。
-- **控制台串口 COM6，115200**（UART1，CH340）。端口号会随 USB 重插变化。`CFG_PORT_SHARE_CONSOLE = 1` 时 UART1 留给控制台，上位机配置口暂时不能用串口，走 UDP。
+- **控制台串口 COM7，115200（2026-12-02 起；之前是 COM6）**（UART1，CH340）。端口号会随 USB 重插变化。`CFG_PORT_SHARE_CONSOLE = 1` 时 UART1 留给控制台，上位机配置口暂时不能用串口，走 UDP。
 - **网络**：板子用网线直连电脑的以太网口。电脑以太网口有 192.168.1.208（另外还有 192.168.0.208、192.168.8.208），无线网卡 192.168.1.162 也在同一网段，路由度量相同——发往板子的包可能从无线出去，测试时要以太网地址作源地址（`ping -S 192.168.1.208`；Python 测试脚本要 `sock.bind(('192.168.1.208', 0))`）。板子**当前调试 IP 192.168.1.30**（通过上位机协议写进 Flash），默认配置仍是 192.168.1.100。
 - 构建：新增/删除源文件后 `scons --target=mdk5` → `python -I remove_c99.py project.uvprojx` → `UV4.exe -r project.uvprojx -j0 -o 日志`；只改已有文件直接 `UV4.exe -r`。**生成工程前必须关闭 Keil**。UV4 退出码有警告时也是 1，要用日志里的 ` 0 Error(s)` 判断是否成功。
 - 烧录：`JLink.exe -device STM32F407VE -if SWD -speed 4000 -autoconnect 1 -ExitOnError 1 -CommanderScript <脚本>`，脚本内容 `h / loadfile rtthread.bin 0x08000000 / r / g / qc`。
-- 串口测试：PowerShell `System.IO.Ports.SerialPort`（环境里**没有 pyserial**）。看外设状态用 J-Link `mem32`。
+- 串口测试（控制台现在是 COM7）：PowerShell `System.IO.Ports.SerialPort`（环境里**没有 pyserial**）。看外设状态用 J-Link `mem32`。
 - 上位机构建：`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\MSBuild.exe Tool.sln -p:Configuration=Debug "-p:CscToolPath=C:\Program Files\dotnet\sdk\11.0.100\Roslyn\bincore" -p:CscToolExe=csc.exe -p:UseSharedCompilation=false`。系统自带的 Framework MSBuild 只有 C# 5 编译器，而上位机用了 C# 6 语法；`dotnet msbuild` 缺 WPF 标记编译。
 
 ## 2. 工作约定（用户要求）
@@ -75,6 +88,9 @@
 | 目录分层 | **板上验证** | c8f1668、bbc9ff9、538bb7f、0cce971 | 驱动进 board，mqtt/net_probe 进 net |
 | **Modbus 从站 + TCP 服务** | **Modbus TCP 板上验证；RTU 帧层只验证编译** | 36f8b2a、cb60f01、f441172、d62e24a | 见 fix-log 第 12 节。PDU 核心 + 数据源回调 + 补 0x0F + RTU 站号过滤 + TCP MBAP 分帧；tcp_server 单任务 `SO_RCVTIMEO` 轮询（不用 select）；修复 `drv_eth.c` 等锁死循环；`RT_LWIP_TCP_PCB_NUM` 调到 8；接入 main |
 | **串口业务线程** | **配置口板上验证；Modbus RTU 未上板** | 7331067、77f738e | 见 fix-log 10.5。单任务，业务口跑 Modbus RTU 从站（按站号过滤，广播不应答），配置口只处理 `#…*` 帧；静态缓冲，去掉 malloc |
+| **Modbus TCP 主站、数据池上传** | **本机从站/broker 板上验证** | 见 0.1 | fix-log 第 18、20 节 |
+| **CCM 内存优化、PBUF 池缩小** | **板上验证** | 2309825、0c48139 | fix-log 第 19、24 节 |
+| **网络出口、掉电检测、RESTART_HOLD** | **板上验证；4G 真实 MQTT、真实 VIN 电压未验证** | db4bb52、479b910、b6cd1d1 | fix-log 第 21~23 节 |
 | **空闲任务 + 软件看门狗** | **板上验证；长按 5 秒恢复默认未验证** | f88aee3、6b6b7bf | 见 fix-log 第 15 节。`base/soft_wdg`（任务注册、每圈上报、10 秒超时复位）+ `bll/idle_bll`（250ms 一圈，软件狗正常才喂硬件狗，运行灯 1Hz，长按 5 秒恢复默认，定时重启改用 `sys_time_get` 且要求 `enable_restart`）；udp、tcp_srv、serial 三个任务已接入上报 |
 
 ### 3.1 新板的硬件（来自 PIN_Define.xlsx）
@@ -96,32 +112,33 @@
 
 ## 5. 待确认 / 待决定
 
-1. **Modbus 寄存器布局（已确认并实现，上位机未同步）**：固件侧已按「常规设计」实现——线圈 0~31 = DO；离散输入 0~31 = DI；输入寄存器每路 2 个、合成 32 位值、高字在前：AI 0~63（有符号，×1000）、温度 64~127（暂无数据，读 0）、脉冲 128~191（无符号），共 192 个。上位机 `ModbusBLL.FillRegList` / `IOStatusViewModel` 仍按旧布局（AI 0~31 单寄存器、温度 0x20~0x2F、脉冲 0x30~0x4F），**要同步改**，并且读 192 个寄存器要分两次（协议单次最多 125）。上位机本次没动。
-2. **TCP select 前置条件（已解决）**：最终没开 `RT_USING_POSIX_SELECT`，改用单任务 `SO_RCVTIMEO` 轮询。板上发现 `ioctlsocket` 的 `FIONBIO`、`F_SETFL` 都返回 ENOSYS（errno 45），根因未验证（怀疑 libc 与 lwip 的 `_IOW` 展开、`O_NONBLOCK` 取值不同，仅是推断）。见 fix-log 12.5。
-3. **以太网驱动死循环（已修复，f441172）**：`drv_eth.c` 的 `while (EthHandle.Lock == HAL_LOCKED);` 被 armclang 编译成死循环（Lock 非 volatile，读取提到循环外），TCP 测试时网络栈整体卡死。改成 volatile 读取 + `rt_thread_mdelay(1)`。**局限：修复前没有稳定复现，只证明修复后未再出现；持锁线程的推断未验证。**
-4. **按键切换配置口/控制台（方案已定，未实现）**：正式版 UART1 默认是配置口、控制台关闭；3 秒内连按 3 次临时打开控制台（运行灯快闪，10 分钟无输入或再连按 3 次自动回配置口，不保存）；长按 5 秒松手恢复默认并重启（到 5 秒运行灯常亮提示）。调试版保留 `CFG_PORT_SHARE_CONSOLE = 1`。实现时控制台和 shell 都要切到空设备，避免日志混进配置帧。空闲任务（idle_bll，f88aee3）已提交，按键扫描和运行灯都在里面，**这一项拆成单独的一步，用户确认新增的 RT-Thread 控制台设备调用后再做**。
-5. **DO 的 `RESTART_HOLD`**：含义未确认，目前行为同 `NONE_HOLD`（上电全关）。
-6. **AI 前端**：板上贴的是电流型还是电压型？有没有标准信号源可以核对量程和接线？PT100 温度通道还没做。
-7. **ADC_VIN 分压比和掉电阈值**未知（旧代码 raw<200），内部 ADC 迁移时再定。
-8. 4G：`AT+QICLOSE` 300ms 超时警告；EG800Z 需实测注册检查；专用卡 APN 要接 `apn_cfg`。
-9. 网络出口策略（已定，暂不做）：默认网卡固定 e0，只在创建 MQTT 等上行连接时临时切到所选出口并互斥保护，需关 `NETDEV_USING_AUTO_DEFAULT`。
-10. 以太网 MAC 固定 100M 全双工；DHCP 未在有 DHCP 的网络验证。
-11. `hashmap.h` 末尾多余 token 警告保留；`hexstr_to_int` 的 `FFFFFFFF` 与 -1 同值，迁移调用点时要区分。
-12. 当前 Keil 编译 0 错误、11 个警告（既有类别：hashmap.h 多余 token、socklen_t 重复定义、cwchar）。
+范围决定（用户，2026-12-03，详见 memory `scope-decisions-1203`）：
+- **不做**：串口透传模式、`MBRTU_TO_TCP`、主站的字符串/WORD_BIT/8 位点位和多槽下行（主站只做简单的 Modbus 主站）、PT100 温度通道（第一版）、浮点点位变化阈值。串口配置里这两个模式枚举还在，设了只会在日志里打「未处理」；是否让配置校验拒绝这两个值，**还没问用户**。
+- **最后做**：上位机（含 NTP 校时：上位机校完时间后手动下发一次，固件不做 NTP）、Bootloader、AI 数值板上测试。
+- **AI 上传键名**统一大写（`AI0`，与 `DI0`、`DO0` 一致），已是现状。
+- **调试阶段改配置结构不用递增 `CFG_VER`**（推翻第 18 节旧约定）；大小断言仍要同步；长度对不上时板上配置会回默认，调试 IP 要重写。
+
+仍待处理：
+
+1. **Modbus 寄存器布局（固件已实现，上位机未同步）**：线圈 0~31 = DO；离散输入 0~31 = DI；输入寄存器每路 2 个、合成 32 位值、高字在前：AI 0~63（有符号，×1000）、温度 64~127（暂无数据，读 0）、脉冲 128~191（无符号），共 192 个。上位机 `ModbusBLL.FillRegList` / `IOStatusViewModel` 仍按旧布局，**要重写**（读 192 个要分两次，单次最多 125；`ModbusTcp.cs` 的 `stream.Read` 不检查读到多少字节、不识别异常应答；TCP 端口写死 502），上位机 `ConfigData.cs` 也要同步（`CFG_VER` 1 → 与固件一致、`MbTcpCfg` 改名 `TcpSlaveCfg`、`MbSerialCfg[]` 之后新增 `MbTcpMasterCfg`）。Modbus 页要加 TCP 主站区域。上位机界面里 `RESTART_HOLD` 的文字「重启保持，断电不保持」要改成和 `HOLD` 一样。上位机读代码的结论见 2026-12-02 会话，没动过代码。
+2. **按键切换配置口/控制台（方案已定，未实现）**：正式版 UART1 默认是配置口、控制台关闭；3 秒内连按 3 次临时打开控制台；长按 5 秒松手恢复默认并重启。要新增 RT-Thread 控制台设备调用，**用户确认后才做**，用户决定放后面。调试版保留 `CFG_PORT_SHARE_CONSOLE = 1`。
+3. **以太网驱动死循环（已修复，f441172）**：修复前没有稳定复现，只证明修复后未再出现。
+4. **AI 前端**：电流型还是电压型、有没有标准信号源，最后板上测试时核对；PT100 不做。
+5. **掉电检测（479b910）**：VIN 端子没接电源，÷11 换算和 7V/9V 阈值只按原理图推算，**接上 9~36V 后要用 `power_test` 的 `VIN now` 和万用表核对**；只做检测和日志，不触发动作（储能小、250ms 一圈来不及做 Flash 操作）。
+6. 4G：`AT+QICLOSE` 300ms 超时警告；专用卡 APN 要接 `apn_cfg`（还没接）；4G 上真实 MQTT 没验证（需要外网 broker，没有连第三方服务器）；4G 上连不通的地址 connect 阻塞约 18 秒，已用 `soft_wdg_allow` 放宽看门狗（mqtt 45 秒、主站 30 秒），上限没量过。
+7. **网络出口（db4bb52）**：出厂默认 `AUTO_CELLULAR_FIRST`（4G 优先），局域网调试要把 `system_cfg.netdev_default` 配成 `ETH_CH`；已建立的连接不迁移、优先网卡恢复后不主动切回。4G 不可用时回退 e0 没验证。
+8. 以太网 MAC 固定 100M 全双工；DHCP 未在有 DHCP 的网络验证。
+9. `hashmap.h` 末尾多余 token 警告保留；`hexstr_to_int` 的 `FFFFFFFF` 与 -1 同值。
+10. 当前 Keil 编译 0 错误、13 个警告（既有类别：hashmap.h 多余 token、socklen_t 重复定义、cwchar；其中 2 个 socklen_t 是新增的 `net_egress.c`、`net_egress_test.c`）。
+11. **UART2 没有通**：COM6 是 CH340（TTL），用户接在板子 RS485 端子上，不会通。板子 UART2 软件配置、PD5/PD6 复用经 J-Link 核对正常（USART2 BRR 对应 115200，接收中断开）。要测 Modbus RTU 从站、串口主站，需要 USB-485 转换器，或把 CH340 接到 MCU 的 PD5(TX)/PD6(RX)+GND。原理图：UART2 经隔离后同时接 RS232 和 RS485（自动方向）两个端子。
 
 ## 6. 下一步计划（按顺序）
 
-1. **UART2 接线后补 Modbus RTU 上板测试**（串口业务线程已提交 7331067；UART2 跑 RTU 从站，站号取 `mb_serial_cfg[].slave.addr`；超长帧丢弃一并测）。
-2. **按键切换配置口/控制台**（空闲任务已提交 f88aee3，按键扫描和运行灯都在 `bll/idle_bll.c`）：方案见第 5 节第 4 条。**需要用户确认后才做**：会新增 RT-Thread 控制台设备调用（把 `rt_console` 和 shell 的输入输出切到空设备），建议收进 `sys/` 的新封装，业务层不出现 RT-Thread。另有一项待人手验证：长按 5 秒恢复默认（会写 Flash、清掉调试 IP 192.168.1.30）。
-3. **上云已完成（923d8b2、934f26e）**：`net/mqtt/mqtt_client`、`iot_cloud/things_cloud`、`bll/mqtt_bll`，周期上传和变化上传，DO 下行，断线退避重连，只用本机 broker 板上验证（见 fix-log 第 16 节）。**未做**：数据池上传（`pool_foreach`，等主站采集迁移后接入）、Modbus 主站点位下行（用 `things_set_ext_handler` 扩展点）、网络出口策略；AI 键名按大写 `AI0` 处理，待用户确认；真实云平台、4G、网线拔掉时 connect 的阻塞时间未验证。按键切换控制台和配置口：用户决定放后面，暂不做。
-4. **最后：Modbus 主站采集**（`protocol/`：frame、reg_type、convert_data、link、protocol_poll、handle_write、mb_rtu_master、mb_tcp_master；`proto_data` 改用 data_pool，去掉 ch_key，修 `storage_proto_data` 的字符串越界）**和条件控制**（`bll/condition_control.c`）。
-5. **Bootloader**：boot 64KB、app 从 0x08010000 开始、升级镜像存 download 分区；上位机串口分支补 DateSend、块改 1024 字节并加应答重发；配置 A/B 双份（`cfg_header_t.seq` 已预留）。
-6. 遗留：硬件看门狗上线前恢复 WDI 物理连接；开发期可物理断开。
+1. **UART2 接通后补 Modbus RTU 上板测试**（`mb_slave` RTU 帧层、站号过滤、超长帧丢弃），再做**串口主站**（`mb_master` 逻辑层已有，要写串口收发任务，参考 `bll/mb_master_bll.c`；串口业务线程现在只处理 `SLAVE_MODE`）。
+2. 其余固件：按键切换配置口/控制台（用户决定后再做）、收缩栈、测试缓冲用宏关闭、`RT_LWIP_PBUF_POOL_BUFSIZE` 小缓冲（要动不入库的 `rt-thread/`，做成补丁）。
+3. **最后**：上位机同步（见第 5 节第 1 条，含 NTP 校时）、Bootloader（boot 64KB、app 从 0x08010000、升级镜像存 download 分区；上位机串口分支补 DateSend、块改 1024 字节并加应答重发；配置 A/B 双份，`cfg_header_t.seq` 已预留）、AI 数值板上测试。
+4. 遗留：硬件看门狗上线前恢复 WDI 物理连接；开发期可物理断开。
 
 ## 7. 旧代码的已知问题
 
-完整清单和修改情况见 **docs/fix-log.md**。尚未处理的主要在：
-
-- `base/eth.c` 的 `netdev_auto_change`、`bll/idle_bll.c` 的喂狗、`proto_data` 的字符串越界、`iot_cloud/mqtt.c`：第 13 节。
-- Modbus 主站（`protocol/`）、条件控制（`bll/condition_control.c`）：最后一批迁移，未分析。
-- 已修复的：config、config_tool、时间、data_pool、IO、AI、串口、UDP、目录分层、**Modbus 从站 + TCP 服务（含以太网驱动死循环）**，见 fix-log.md 第 1~12 节。
+完整清单和修改情况见 **docs/fix-log.md**。已修复：config、config_tool、时间、data_pool、IO、AI、串口、UDP、目录分层、Modbus 从站和 TCP 服务、串口业务线程、空闲任务、MQTT 上云、条件控制、Modbus TCP 主站、CCM 内存优化、数据池上传、RESTART_HOLD、网络出口、掉电检测、PBUF 池（fix-log 第 1~24 节）。尚未处理的：`proto_data` 相关已被数据池取代；串口主站（`protocol/` 里旧的 `mb_rtu_master`）未迁移。
