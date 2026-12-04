@@ -13,7 +13,7 @@
   - 7331067、77f738e：串口业务线程重写并接入 main（Modbus RTU 从站 + 上位机配置口），配置口已上板验证，Modbus RTU 未上板（UART2 没接线）。
   - f88aee3、6b6b7bf：空闲任务 `bll/idle_bll`、软件看门狗 `base/soft_wdg`、按键长按 5 秒恢复默认、定时重启（改用 `sys_time_get`），已上板验证，**长按 5 秒恢复默认未验证**（需要手按，且会写 Flash）。详见 fix-log 第 15 节。
 - **工作区没有未提交的代码改动**，本文件 `docs/handoff.md` 已单独提交（文档提交，不含代码）。
-- `applications/base/serial_port.h`：`CFG_PORT_SHARE_CONSOLE` 现在是 1；测试时临时改 0 的话，**不要提交成 0**。
+- `applications/base/serial_port.h`：`CFG_PORT_SHARE_CONSOLE` 现在是 1（开机默认控制台）；运行中按一下按键就能在配置口和控制台之间切，串口测试不用再改这个宏（第 34 节）。
 - 生成文件不入库：`project.uvoptx`、`project.uvprojx`、`rtthread.bin`、`JLinkLog.txt`、`*.bak`、`build/`、`rt-thread/`、`packages/`。
 - 上位机 `D:/code/rtu/Tool` 是独立 git 仓库，**本次会话没有改上位机**（上次的 `ConfigLink.cs` 等未提交改动仍在，是否提交由用户决定）。Modbus 上位机寄存器布局同步（`ModbusBLL.FillRegList` / `IOStatusViewModel`）仍**未做**，等用户安排。
 - 备份分支 `backup-1123`（指向 89ea233）：保存被撤销的 map_port 重写和 data_pool 原样导入，确定不要了可删。
@@ -35,7 +35,9 @@
   - **NTP 校时**（第 30 节）：开机联网后校一次，`ntp_test [服务器]` 命令；**经 4G 走模块自带的 `AT+QNTP`**（at_device 的 AT 套接字层经 4G 收不到 UDP 应答，原因没查清，**所以 4G 上除 NTP 外的真实数据收发都没验证过**），经以太网走 UDP SNTP；模块上报的 `+QNTP` 时间数值是 UTC；设备固定东八区；`sys/task` 新增 `task_create_temp`（会退出的短任务栈放主堆，常驻任务才放 CCM）。
   - **条件控制线程第一版关闭**（`main.c` 的 `ENABLE_CONDITION_CONTROL` 默认 0，代码和配置保留；第 31 节），关闭前补验证了小于阈值、跟随、取反、同路覆盖、通道越界。
   - 长按 5 秒恢复默认已验证（第 32 节）。**测这个会清掉调试 IP**，用 `D:/code/rtu/mqtt_tools/rtu_serial/setip.py <当前IP> <新IP>`（UDP 配置通道：连接、读写偏移 97、提交、重启）写回；电脑上 192.168.1.100 有别的设备的静态 ARP 条目（TTL=64），排查 IP 时看 TTL（板子是 255）。
-  - 测试辅助脚本在 `D:/code/rtu/mqtt_tools/`：`rtu_serial/`（RTU 从站/模拟器、条件控制驱动 DI 的 `mkcond.py`、按键模拟 `key.jlink`、`setip.py`）、`fake_ntp.py`（本机假 NTP 服务器，可注入坏应答）。
+  - **自测命令总开关 `ENABLE_SELF_TEST`**（第 33 节）：`rtconfig.h` 里默认 1；发布版设 0 时所有 `*_test.c` 和 `ntp_test` 编译成空，实测省 51,884 字节（约 50.7KB）Flash。板级调试命令（`board_*`、`cell_at`、`ccm_info`）不受影响。
+  - **按键短按切换配置口/控制台**（第 34 节）：短按（0.25~4.75 秒）切 UART1 的角色，切到配置口后控制台和日志全静默、运行灯常亮，再短按切回；长按 5 秒仍是恢复默认。实现要点：控制台和 shell 先一起挂到空设备 `nullcon`（`board/ports/board_console.c`），再按配置口参数打开 uart1，**顺序不能反**；串口任务和切换动作用互斥量互斥。
+  - 测试辅助脚本在 `D:/code/rtu/mqtt_tools/`：`rtu_serial/`（RTU 从站/模拟器、条件控制驱动 DI 的 `mkcond.py`、按键模拟 `key.jlink`、`setip.py`、配置口串口测试 `cfg_frame.ps1`/`cfg_read.ps1`）、`fake_ntp.py`（本机假 NTP 服务器，可注入坏应答）。
 - 板子当前调试 IP 是 **192.168.1.235**（见 memory `debug-ip-235`）；控制台 **COM7**（Xshell 开着会占用）；COM6 是接在 RS485 端子上的 CH340，**UART2 目前不通**，见第 5 节第 11 条。
 - **J-Link 往 RAM 写配置的坑**：不能用 `loadbin` 写 CCM（0x10000000 起）——会复位板子、配置丢失，改用逐字 `w4`；等断点用 `waithalt <毫秒>`，不要 `sleep` 干等（停太久软件看门狗会复位）；新增源文件后要 `scons --target=mdk5` 再 `remove_c99.py`；**`rtconfig.h` 里不能写中文注释**（scons 用 gbk 读它会报 UnicodeDecodeError）。
 - 本机测试工具在仓库外：`D:/code/rtu/mqtt_tools/mini_broker.py`（MQTT broker）、`mini_mb_slave.py`（Modbus TCP 从站，可注入异常）；`build/mbtcp_test.py`、`build/mbtcp_stress.py` 是 Modbus TCP 功能和连接压测（里面的板子 IP 要改成 192.168.1.235）。
@@ -130,7 +132,7 @@
 仍待处理：
 
 1. **Modbus 寄存器布局（固件已实现，上位机未同步）**：线圈 0~31 = DO；离散输入 0~31 = DI；输入寄存器每路 2 个、合成 32 位值、高字在前：AI 0~63（有符号，×1000）、温度 64~127（暂无数据，读 0）、脉冲 128~191（无符号），共 192 个。上位机 `ModbusBLL.FillRegList` / `IOStatusViewModel` 仍按旧布局，**要重写**（读 192 个要分两次，单次最多 125；`ModbusTcp.cs` 的 `stream.Read` 不检查读到多少字节、不识别异常应答；TCP 端口写死 502），上位机 `ConfigData.cs` 也要同步（`CFG_VER` 1 → 与固件一致、`MbTcpCfg` 改名 `TcpSlaveCfg`、`MbSerialCfg[]` 之后新增 `MbTcpMasterCfg`）。Modbus 页要加 TCP 主站区域。上位机界面里 `RESTART_HOLD` 的文字「重启保持，断电不保持」要改成和 `HOLD` 一样。上位机读代码的结论见 2026-12-02 会话，没动过代码。
-2. **按键切换配置口/控制台（方案已定，未实现）**：正式版 UART1 默认是配置口、控制台关闭；3 秒内连按 3 次临时打开控制台；长按 5 秒松手恢复默认并重启。要新增 RT-Thread 控制台设备调用，**用户确认后才做**，用户决定放后面。调试版保留 `CFG_PORT_SHARE_CONSOLE = 1`。
+2. **按键切换配置口/控制台（已实现并上板验证，2026-12-04，第 34 节）**：短按切换，长按 5 秒恢复默认。正式版如果想让 UART1 开机就是配置口，把 `CFG_PORT_SHARE_CONSOLE` 改成 0，短按仍能临时打开控制台。
 3. **以太网驱动死循环（已修复，f441172）**：修复前没有稳定复现，只证明修复后未再出现。
 4. **AI 前端**：电流型还是电压型、有没有标准信号源，最后板上测试时核对；PT100 不做。
 5. **掉电检测（479b910）**：VIN 端子没接电源，÷11 换算和 7V/9V 阈值只按原理图推算，**接上 9~36V 后要用 `power_test` 的 `VIN now` 和万用表核对**；只做检测和日志，不触发动作（储能小、250ms 一圈来不及做 Flash 操作）。
