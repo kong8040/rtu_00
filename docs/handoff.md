@@ -38,7 +38,7 @@
   - **自测命令总开关 `ENABLE_SELF_TEST`**（第 33 节）：`rtconfig.h` 里默认 1；发布版设 0 时所有 `*_test.c` 和 `ntp_test` 编译成空，实测省 51,884 字节（约 50.7KB）Flash。板级调试命令（`board_*`、`cell_at`、`ccm_info`）不受影响。
   - **按键短按切换配置口/控制台**（第 34 节）：短按（0.25~4.75 秒）切 UART1 的角色，切到配置口后控制台和日志全静默、运行灯常亮，再短按切回；长按 5 秒仍是恢复默认。实现要点：控制台和 shell 先一起挂到空设备 `nullcon`（`board/ports/board_console.c`），再按配置口参数打开 uart1，**顺序不能反**；串口任务和切换动作用互斥量互斥。
   - 测试辅助脚本在 `D:/code/rtu/mqtt_tools/`：`rtu_serial/`（RTU 从站/模拟器、条件控制驱动 DI 的 `mkcond.py`、按键模拟 `key.jlink`、`setip.py`、配置口串口测试 `cfg_frame.ps1`/`cfg_read.ps1`）、`fake_ntp.py`（本机假 NTP 服务器，可注入坏应答）。
-- 板子当前调试 IP 是 **192.168.1.235**（见 memory `debug-ip-235`）；控制台 **COM7**（Xshell 开着会占用）；COM6 是接在 RS485 端子上的 CH340，**UART2 目前不通**，见第 5 节第 11 条。
+- 板子当前调试 IP 是 **192.168.1.235**（见 memory `debug-ip-235`）；控制台 **COM7**（Xshell 开着会占用）；**COM3** 是接在 RS485 端子上的 USB 转 485，UART2 接收正常、发送到电脑不通（2026-12-04 复测，见第 5 节第 11 条和 fix-log 第 35 节）。
 - **J-Link 往 RAM 写配置的坑**：不能用 `loadbin` 写 CCM（0x10000000 起）——会复位板子、配置丢失，改用逐字 `w4`；等断点用 `waithalt <毫秒>`，不要 `sleep` 干等（停太久软件看门狗会复位）；新增源文件后要 `scons --target=mdk5` 再 `remove_c99.py`；**`rtconfig.h` 里不能写中文注释**（scons 用 gbk 读它会报 UnicodeDecodeError）。
 - 本机测试工具在仓库外：`D:/code/rtu/mqtt_tools/mini_broker.py`（MQTT broker）、`mini_mb_slave.py`（Modbus TCP 从站，可注入异常）；`build/mbtcp_test.py`、`build/mbtcp_stress.py` 是 Modbus TCP 功能和连接压测（里面的板子 IP 要改成 192.168.1.235）。
 
@@ -141,7 +141,7 @@
 8. 以太网 MAC 固定 100M 全双工；DHCP 未在有 DHCP 的网络验证。
 9. `hashmap.h` 末尾多余 token 警告保留；`hexstr_to_int` 的 `FFFFFFFF` 与 -1 同值。
 10. 当前 Keil 编译 0 错误、13 个警告（既有类别：hashmap.h 多余 token、socklen_t 重复定义、cwchar；其中 2 个 socklen_t 是新增的 `net_egress.c`、`net_egress_test.c`）。
-11. **UART2 单向不通（2026-12-03 实测，硬件问题，未解决）**：COM6 的 USB-485 转换器接板子 RS485 的 A/B 端子。**电脑 → 板子通**：板子收到完整帧，`mb_rtu_handle` 被调用并产出 6 字节应答，交给了 `board_uart_write`（断点确认）。**板子 → 电脑不通**：转换器的终端电阻拆掉后空闲 A-B 为 4.6V（偏置正常，之前带终端时只有 0.16V，低于 485 接收阈值 200mV）；但**J-Link 把 PD5（TXD）拉低期间 A-B 仍是 4.58~4.65V 不变**（用 `MODER` 核对过窗口内引脚确为输出低），J-Link 往 USART2 DR 连续写 `HELLO-UART2`（约 80 秒）用户的串口工具什么都没收到。结论：板子的 RS485 发送器发送时没有驱动总线，固件没有问题。原理图（只看了文字，没渲染）：PD5 → Pi122U31 隔离 → MAX3485(U26) 的 DI（第 4 脚），DE/RE（第 2、3 脚）并在一起由 Q12(MMBT3904，基极经 R158 1k 接 TXD，集电极经 R157 4.7k 上拉)控制，TXD 为高时发送器关闭、为低时打开；总线偏置 R149~R152 4.7k；RS232 的 SP3232(U27) 是 DNP。**待用户在拉低 PD5 期间以 GND_ISO 为参考量 U26 第 8 脚（VCC，应约 3.3V）、第 4 脚 DI（应约 0V）、第 2/3 脚 DE/RE（应约 3.3V）**，据此判断是隔离芯片 TX 通道、Q12 电路还是 MAX3485/A-B 连接的问题；或者把 CH340 直接接到 PD5/PD6+GND 绕过这块电路，在固件层把 RTU 从站和串口主站测完。RTU 从站和串口主站的固件逻辑已经在控制台串口上验证完（见 0.1），UART2 的 RS485 硬件问题不挡固件，只是 UART2 上没有验证。测试脚本见 0.1。
+11. **UART2 单向不通（2026-12-03 实测，2026-12-04 在 COM3 上复测，硬件问题，未解决）**：USB-485 转换器（现在是 **COM3**）接板子 RS485 的 A/B 端子。**电脑 → 板子通**：写线圈帧能执行（`io_test status` 看到 DO0 跟随变化），CRC 和 A/B 极性都对。**板子 → 电脑不通**：读请求不应答，写线圈的应答也收不到；但 2026-12-04 用临时计数确认板子确实把 6 字节应答交给了 `board_uart_write`（写进去了），驱动侧 uart2 配置、回调、USART2 寄存器（`SR=0x90`、`CR1=0x202C`）都正常。结论同 12-03：**板子的 RS485 发送器发送时没有驱动总线，固件没有问题**（详见 fix-log 第 35 节）。原理图（只看了文字，没渲染）：PD5 → Pi122U31 隔离 → MAX3485(U26) 的 DI（第 4 脚），DE/RE（第 2、3 脚）并在一起由 Q12(MMBT3904，基极经 R158 1k 接 TXD，集电极经 R157 4.7k 上拉)控制；总线偏置 R149~R152 4.7k；RS232 的 SP3232(U27) 是 DNP。**待用户在板子发送期间以 GND_ISO 为参考量 U26 第 8 脚（VCC，应约 3.3V）、第 4 脚 DI（应随发送跳变）、第 2/3 脚 DE/RE（应约 3.3V）**，据此判断是隔离芯片 TX 通道、Q12 电路还是 MAX3485/A-B 连接的问题；或者把 CH340 直接接到 PD5/PD6+GND 绕过这块电路，在固件层把 RTU 从站和串口主站测完。RTU 从站和串口主站的固件逻辑已经在控制台串口上验证完（见 0.1），UART2 的 RS485 硬件问题不挡固件，只是 UART2 上没有验证。测试脚本见 0.1。
 
 ## 6. 下一步计划（按顺序）
 
