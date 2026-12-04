@@ -106,7 +106,7 @@ CFG_STATIC_ASSERT(connect_size, sizeof(connect_reply_t) == 28);
 CFG_STATIC_ASSERT(calibration_size, sizeof(calibration_time_data_t) == 8);
 
 /* 设备状态应答的 DATA：定长结构，字段顺序和上位机的 ToolStatus 一致 */
-#define CFG_TOOL_STATUS_SIZE    152
+#define CFG_TOOL_STATUS_SIZE    184
 typedef struct
 {
     uint32_t uptime_sec;
@@ -119,6 +119,17 @@ typedef struct
     char     eth_gw[20];
     char     mqtt_server[50];
     char     version[10];
+    uint16_t year;              /* 设备本地时间 */
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  hour;
+    uint8_t  minute;
+    uint8_t  second;
+    uint8_t  cell_csq;          /* 信号强度 0~31，99 表示未知 */
+    uint8_t  cell_reg;          /* 注网状态：1 已注册，5 漫游，2 搜网，3 拒绝，0 未注册，0xFF 未知 */
+    char     cell_model[20];    /* 模块型号，例如 EC801E */
+    uint8_t  reserved0;
+    uint16_t vin_mv;            /* VIN 供电电压，毫伏 */
     uint8_t  reserved[4];
 }tool_status_t;
 CFG_STATIC_ASSERT(tool_status_size, sizeof(tool_status_t) == CFG_TOOL_STATUS_SIZE);

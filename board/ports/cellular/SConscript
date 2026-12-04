@@ -6,6 +6,7 @@ path = [cwd]
 
 if GetDepend(['AT_DEVICE_USING_EC200X']):
     src += Glob('cellular.c')
+    src += Glob('cellular_info.c')
 
 group = DefineGroup('Drivers', src, depend = [''], CPPPATH = path)
 

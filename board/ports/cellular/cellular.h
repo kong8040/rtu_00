@@ -1,6 +1,8 @@
 #ifndef _CELLULAR_H_
 #define _CELLULAR_H_
 
+#include <stdint.h>
+
 /*
  * 4G 模块的 APN 设置（物联网专用卡用）。
  *
@@ -14,6 +16,13 @@
 /* 记下 APN、用户名、密码。apn 为空（或 NULL）表示不设置；任何一项含双引号、反斜杠、
  * 回车换行或不可打印字符时整组忽略并打日志 */
 void cellular_set_apn(const char *apn, const char *user, const char *password);
+
+/*
+ * 4G 模块信息（设备状态页用）：型号、信号强度（0~31，99 未知）、注网状态
+ * （1 已注册，5 漫游，2 搜网，3 拒绝，0 未注册，0xFF 未知）。
+ * 由后台线程每 10 秒用 AT 命令刷新一次，这里只读缓存，不会阻塞调用者。
+ */
+void cellular_module_info(char *model, uint16_t size, int *csq, int *reg);
 
 /* 供 at_device 的 EC200X 驱动调用：把要发的 AT 命令写进 buf。返回命令长度；0 表示不需要发 */
 int cellular_apn_command(char *buf, int size);

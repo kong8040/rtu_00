@@ -6,6 +6,7 @@
 #include <netdev.h>
 
 #include "sys/sys_tick.h"
+#include "sys/sys_time.h"
 #include "config/config.h"
 #include "config/config_tool.h"
 #include "net/mqtt/mqtt_client.h"
@@ -13,6 +14,8 @@
 #include "bll/serial_port_bll.h"
 #include "bll/mb_master_bll.h"
 #include "bll/mb_serial_master_bll.h"
+#include "base/power.h"
+#include "cellular.h"
 #include "device_status.h"
 
 #define ETH_NETDEV_NAME     "e0"
@@ -95,5 +98,32 @@ int device_status_fill(uint8_t *out, uint16_t size)
 
     st->uptime_sec = sys_tick_ms() / 1000;
     strncpy(st->version, version, sizeof(st->version) - 1);
+
+    /* 设备本地时间：时间没设置过（DS1302/NTP 都没有）时保持全 0 */
+    {
+        struct tm t;
+        if(sys_time_get(&t) == SYS_TIME_OK)
+        {
+            st->year = (uint16_t)(t.tm_year + 1900);
+            st->month = (uint8_t)(t.tm_mon + 1);
+            st->day = (uint8_t)t.tm_mday;
+            st->hour = (uint8_t)t.tm_hour;
+            st->minute = (uint8_t)t.tm_min;
+            st->second = (uint8_t)t.tm_sec;
+        }
+    }
+
+    /* 4G 模块信息读的是后台线程的缓存，不会阻塞 */
+    {
+        int csq = 99, reg = 0xFF;
+        cellular_module_info(st->cell_model, sizeof(st->cell_model), &csq, &reg);
+        st->cell_csq = (uint8_t)csq;
+        st->cell_reg = (uint8_t)reg;
+    }
+
+    {
+        int mv = power_vin_mv();
+        st->vin_mv = (uint16_t)(mv > 0 ? mv : 0);
+    }
     return 0;
 }
