@@ -15,7 +15,7 @@
 - **工作区没有未提交的代码改动**，本文件 `docs/handoff.md` 已单独提交（文档提交，不含代码）。
 - `applications/base/serial_port.h`：`CFG_PORT_SHARE_CONSOLE` 现在是 1（开机默认控制台）；运行中按一下按键就能在配置口和控制台之间切，串口测试不用再改这个宏（第 34 节）。
 - 生成文件不入库：`project.uvoptx`、`project.uvprojx`、`rtthread.bin`、`JLinkLog.txt`、`*.bak`、`build/`、`rt-thread/`、`packages/`。
-- 上位机 `D:/code/rtu/Tool` 是独立 git 仓库，**本次会话没有改上位机**（上次的 `ConfigLink.cs` 等未提交改动仍在，是否提交由用户决定）。Modbus 上位机寄存器布局同步（`ModbusBLL.FillRegList` / `IOStatusViewModel`）仍**未做**，等用户安排。
+- 上位机 `D:/code/rtu/Tool` 是独立 git 仓库，**2026-12-04 已按模块提交**：通信层 32 位寄存器（`d77ee3b`）、寄存器表 32 位布局（`2b108c8`）、IO 状态显示（`1ec90ad`）、`RESTART_HOLD` 文字和选项（`ba956e2`）、Modbus 地址表（`bc4502b`）、系统页「同步时间」按钮（`081e3a1`）、IO 状态页左边距（`77d8687`）。`ConfigBlob` 实际 6824 字节，与固件断言一致。**条件控制页按用户决定不做**。**未验证**：Modbus TCP 主站真实联调（需要一台对端从站）、界面按钮实机操作。
 - 备份分支 `backup-1123`（指向 89ea233）：保存被撤销的 map_port 重写和 data_pool 原样导入，确定不要了可删。
 
 ### 0.1 2026-12-02~03 新增（均已提交，工作区干净）
@@ -131,7 +131,7 @@
 
 仍待处理：
 
-1. **Modbus 寄存器布局（固件已实现，上位机未同步）**：线圈 0~31 = DO；离散输入 0~31 = DI；输入寄存器每路 2 个、合成 32 位值、高字在前：AI 0~63（有符号，×1000）、温度 64~127（暂无数据，读 0）、脉冲 128~191（无符号），共 192 个。上位机 `ModbusBLL.FillRegList` / `IOStatusViewModel` 仍按旧布局，**要重写**（读 192 个要分两次，单次最多 125；`ModbusTcp.cs` 的 `stream.Read` 不检查读到多少字节、不识别异常应答；TCP 端口写死 502），上位机 `ConfigData.cs` 也要同步（`CFG_VER` 1 → 与固件一致、`MbTcpCfg` 改名 `TcpSlaveCfg`、`MbSerialCfg[]` 之后新增 `MbTcpMasterCfg`）。Modbus 页要加 TCP 主站区域。上位机界面里 `RESTART_HOLD` 的文字「重启保持，断电不保持」要改成和 `HOLD` 一样。上位机读代码的结论见 2026-12-02 会话，没动过代码。
+1. **Modbus 寄存器布局（2026-12-04 上位机已同步，待实机联调）**：线圈 0~31 = DO；离散输入 0~31 = DI；输入寄存器每路 2 个、合成 32 位值、高字在前：AI 0~63（有符号，×1000）、温度 64~127（暂无数据，读 0）、脉冲 128~191（无符号），共 192 个。上位机按模块改完：`ModbusBLL` 三次读 64 个（单次上限 125）、RTU/TCP 都支持 int32/uint32、TCP 轮询断线重连；`ModbusTcp` 按 MBAP 长度精确读并识别异常应答；`IOStatusViewModel` 按 32 位显示；地址表、`RESTART_HOLD` 文字、系统页「同步时间」按钮都已改。`ConfigData` 的 `ConfigBlob` 是 6824 字节，与固件断言一致。**还没做**：Modbus TCP 主站真实联调（需要一台对端从站）、界面按钮实机操作；条件控制页按用户决定不做。
 2. **按键切换配置口/控制台（已实现并上板验证，2026-12-04，第 34 节）**：短按切换，长按 5 秒恢复默认。正式版如果想让 UART1 开机就是配置口，把 `CFG_PORT_SHARE_CONSOLE` 改成 0，短按仍能临时打开控制台。
 3. **以太网驱动死循环（已修复，f441172）**：修复前没有稳定复现，只证明修复后未再出现。
 4. **AI 前端**：电流型还是电压型、有没有标准信号源，最后板上测试时核对；PT100 不做。
@@ -147,7 +147,7 @@
 
 1. **UART2 的 RS485 硬件排查后补 UART2 上的 RTU 从站和串口主站验证**（固件已在控制台串口上验证过，见 0.1）。原计划：**UART2 接通后补 Modbus RTU 上板测试**（`mb_slave` RTU 帧层、站号过滤、超长帧丢弃），再做**串口主站**（`mb_master` 逻辑层已有，要写串口收发任务，参考 `bll/mb_master_bll.c`；串口业务线程现在只处理 `SLAVE_MODE`）。
 2. 其余固件：按键切换配置口/控制台（用户决定后再做）、收缩栈、测试缓冲用宏关闭、`RT_LWIP_PBUF_POOL_BUFSIZE` 小缓冲（要动不入库的 `rt-thread/`，做成补丁）。
-3. **最后**：上位机同步（见第 5 节第 1 条，含 NTP 校时）、Bootloader（boot 64KB、app 从 0x08010000、升级镜像存 download 分区；上位机串口分支补 DateSend、块改 1024 字节并加应答重发；配置 A/B 双份，`cfg_header_t.seq` 已预留）、AI 数值板上测试。
+3. **最后**：Bootloader（boot 64KB、app 从 0x08010000、升级镜像存 download 分区；上位机串口分支补 DateSend、块改 1024 字节并加应答重发；配置 A/B 双份，`cfg_header_t.seq` 已预留）、AI 数值板上测试、Modbus TCP 主站实机联调。上位机同步 2026-12-04 已完成（见第 5 节第 1 条），条件控制页不做。
 4. 遗留：硬件看门狗上线前恢复 WDI 物理连接；开发期可物理断开。
 
 ## 7. 旧代码的已知问题
