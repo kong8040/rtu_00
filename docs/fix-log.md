@@ -1582,3 +1582,26 @@
 - 一次读 200 个寄存器时，固件正常回异常应答 `0x84`、异常码 `0x03`，上位机的 `ModbusTcp` 能识别并抛出，不再把异常应答当数据解析。
 
 **顺带修掉的上位机问题（提交在 Tool 仓库）**：DO 点按慢（UI 线程阻塞 350ms、轮询间隔长）、点按后的勾选抖动（`regList` 旧值被 500ms 刷新刷回）。修法：去掉 UI 阻塞、缩短轮询间隔、写线圈后同步 `regList`。
+
+---
+
+## 39. 设备状态命令（STATUS）和上位机状态页（已修改，板上验证命令；上位机页面编译验证）
+
+**问题/目的**：上位机要加设备状态页，显示 4G 模块、以太网、MQTT、Modbus 主/从站状态。
+
+**决定（用户，2026-12-04）**：状态不走 Modbus（寄存器空间和语义都不合适，IO 已占 192 个输入寄存器），在配置协议里新增 `STATUS` 命令返回定长结构；Modbus 继续只给外部 PLC/组态用。
+
+**修改（固件）**
+
+1. `config/config_tool.h`：`cfg_cmd` 增加 `STATUS_CMD = 9`；新增 `tool_status_t`（152 字节，pack 4：运行时间、MQTT 端口、标志位、串口主站标志、4G IP、以太网 IP/掩码/网关、MQTT 服务器、版本、保留）和 `CFG_STATUS_*` 标志位；新增 `config_tool_set_status_hook()` 回调注册。
+2. `config/config_tool.c`：`STATUS` 命令调用注册的采集回调，把结构体拷贝进应答的 DATA。
+3. 新增 `sys/device_status.c/.h`：从 netdev（e0、ec800）、`mqtt_client_is_connected`、各 BLL 的运行标志采集状态；`main` 启动时注册回调。
+4. 各 BLL 增加运行状态查询：`tcp_server_bll_running`、`serial_port_bll_running`、`mb_serial_master_bll_running`、`mb_master_bll_connected`。
+
+**验证中发现并修掉的问题**：第一版把 `out + DATA`（偏移 6 字节）直接当 `tool_status_t *` 写，`uint32` 字段落在非 4 字节对齐地址，触发 **usage fault（SCB_CFSR_UFSR:0x100 UNALIGNED，udp 线程）**，板子死机（ping 不通、控制台无输出），靠 J-Link 复位恢复。改为先填栈上的对齐结构体，再 `memcpy` 到帧里。
+
+**验证（板上）**：重置后读 `STATUS`，应答 161 字节、STATUS=0。解析结果：运行时间、版本 `v1.00`、flags `0x67`（4G 网卡存在且拿到地址、以太网链路 up、TCP/串口从站在跑、MQTT 未启用）、串口主站未启动、4G IP `10.8.14.80`、以太网 `192.168.1.235 / 255.255.255.0 / 192.168.1.1`、MQTT 服务器 `test.mosquitto.org:1883`（配置默认值）。异常前的故障堆栈已抓取并确认原因。
+
+**局限**：4G 只报网卡存在/是否拿到地址，没有采集信号强度（CSQ）；MQTT 只有已连/未连；串口 Modbus 主站只报任务是否启动（RTU 从站没有“连接”概念）；状态页在还没连上设备时显示 No response。
+
+**上位机（Tool 仓库）**：`Common.CfgCmd` 加 `STATUS_CMD`、`ConfigData.ToolStatus`（152 字节）、`UpDownLoad.ReadStatusAsync`（单独开链路读一次，不停 Modbus 监控）、新增 `StatusView`/`StatusViewModel` 并挂到左侧栏「设备状态」，页面可见时每秒轮询、切走停止。编译验证通过（输出到 `obj/verify`，因为运行时 exe 占着 `bin\Debug`）。

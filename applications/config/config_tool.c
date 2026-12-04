@@ -48,6 +48,31 @@ static uint16_t reply_error(uint8_t *out, const uint8_t *req, uint16_t code)
     return reply_end(out, 0);
 }
 
+/* 设备状态采集回调，由业务层在 main 里注册 */
+static int (*status_fill)(uint8_t *out, uint16_t size);
+
+void config_tool_set_status_hook(int (*fill)(uint8_t *out, uint16_t size))
+{
+    status_fill = fill;
+}
+
+/* 设备状态：DATA 是定长的 tool_status_t，内容由业务层填 */
+static uint16_t do_status(const uint8_t *req, uint8_t *out, uint16_t out_size)
+{
+    tool_status_t st;   /* DATA 在帧里偏移 6 字节，不是 4 的倍数，
+                         * 直接按结构体访问会触发非对齐异常，先填对齐的本地变量再拷贝 */
+
+    if(out_size < CFG_TOOL_OVERHEAD + sizeof(st))
+        return reply_error(out, req, CFG_TOOL_ERR_REPLY_SIZE);
+    if(status_fill == NULL)
+        return reply_error(out, req, CFG_TOOL_ERR_UNSUPPORTED);
+    memset(&st, 0, sizeof(st));
+    if(status_fill((uint8_t *)&st, sizeof(st)) != 0)
+        return reply_error(out, req, CFG_TOOL_ERR_UNSUPPORTED);
+    memcpy(out + DATA, &st, sizeof(st));
+    return reply_ok(out, req, sizeof(st));
+}
+
 /* 在调用者的缓冲里先写好 DATA，再调用 reply_ok，所以 DATA 的起点固定是 out + DATA */
 static uint16_t do_broadcast(const uint8_t *req, uint8_t *out, const char *local_ip)
 {
@@ -224,6 +249,8 @@ int handle_config_tool(const uint8_t *buf, uint16_t len, uint8_t *out, uint16_t 
         return reply_ok(out, buf, 0);
     case CALIBRATION_TIME:
         return do_calibration(buf, data, dlen, out);
+    case STATUS_CMD:
+        return do_status(buf, out, out_size);
     case UPGRADE:
     default:
         return reply_error(out, buf, CFG_TOOL_ERR_UNSUPPORTED);

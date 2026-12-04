@@ -10,4 +10,7 @@
  */
 int init_mb_master_bll(void);
 
+/* 主站当前是否已连上从站（设备状态页用） */
+int mb_master_bll_connected(void);
+
 #endif

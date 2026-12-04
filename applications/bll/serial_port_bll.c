@@ -305,3 +305,9 @@ int serial_port_bll_config_mode(int on)
     rt_mutex_release(mux);
     return ret;
 }
+
+/* 串口业务任务是否已创建（设备状态页用） */
+int serial_port_bll_running(void)
+{
+    return task_started;
+}

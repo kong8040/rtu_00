@@ -45,6 +45,7 @@ typedef struct
 
 static master_port_t ports[MAX_SERIAL_PORT_NUM];
 static int port_cnt;
+static int master_started;      /* 主站任务是否已启动 */
 static uint8_t tx_buf[MB_MASTER_REQ_SIZE];
 static uint8_t rx_buf[MB_RTU_MAX_FRAME];
 /* 软件看门狗的 id，任务建好后才注册，注册前上报会被忽略 */
@@ -432,7 +433,14 @@ int init_mb_serial_master_bll(void)
         {
             LOG(ERR, "mb_smaster task register soft wdg failed\n");
         }
+        master_started = 1;
         LOG(INFO, "serial master started on %d port(s)\n", port_cnt);
     }
     return ret;
+}
+
+/* 串口主站任务是否已启动（设备状态页用） */
+int mb_serial_master_bll_running(void)
+{
+    return master_started;
 }

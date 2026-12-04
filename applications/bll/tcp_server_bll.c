@@ -9,6 +9,7 @@
 #include "tcp_server_bll.h"
 
 static const mb_slave_ops_t *slave_ops;
+static int tcp_started;     /* 从站任务是否已启动 */
 
 static int handle_frame(const uint8_t *req, uint16_t req_len, uint8_t *rsp, uint16_t rsp_size)
 {
@@ -18,6 +19,7 @@ static int handle_frame(const uint8_t *req, uint16_t req_len, uint8_t *rsp, uint
 int init_tcp_server_bll(void)
 {
     tcp_server_cfg_t c;
+    int ret;
 
     if(tcp_slave_cfg.port <= 0 || tcp_slave_cfg.port > 65535)
     {
@@ -28,5 +30,16 @@ int init_tcp_server_bll(void)
     c.port = (uint16_t)tcp_slave_cfg.port;
     c.frame_len = mb_tcp_frame_len;
     c.handle = handle_frame;
-    return tcp_server_start(&c);
+    ret = tcp_server_start(&c);
+    if(ret == 0)
+    {
+        tcp_started = 1;
+    }
+    return ret;
+}
+
+/* 从站是否已启动（设备状态页用） */
+int tcp_server_bll_running(void)
+{
+    return tcp_started;
 }

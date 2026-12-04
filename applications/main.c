@@ -1,8 +1,10 @@
 
 #include "sys/log.h"
+#include "sys/device_status.h"
 #include "sys/delay_m.h"
 #include "sys/sys_time.h"
 #include "config/config.h"
+#include "config/config_tool.h"
 #include "base/io.h"
 #include "base/ai.h"
 #include "net/net_if.h"
@@ -38,6 +40,9 @@ int main(void)
     {
         LOG(INFO, "config: some parts use default values\n");
     }
+
+    /* 设备状态页：把状态采集挂到配置协议上（4G、以太网、MQTT、Modbus 主从站） */
+    config_tool_set_status_hook(device_status_fill);
 
     /* 4G 专用卡的 APN：为空不设置，填写了由 4G 初始化线程在激活数据通道之前发 AT+QICSGP */
     cellular_set_apn(apn_cfg.apn, apn_cfg.user, apn_cfg.password);

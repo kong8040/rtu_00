@@ -51,7 +51,8 @@ enum cfg_cmd
     RESTART = 5,
     CALIBRATION_TIME = 6,
     UPGRADE = 7,
-    COMMIT_CMD = 8
+    COMMIT_CMD = 8,
+    STATUS_CMD = 9        /* 读设备状态，返回 tool_status_t */
 };
 
 /* 错误码，放在应答的 ERR_L/ERR_H */
@@ -103,6 +104,39 @@ CFG_STATIC_ASSERT(rw_req_size, sizeof(rw_req_t) == 4);
 CFG_STATIC_ASSERT(broadcast_size, sizeof(broadcast_reply_t) == 60);
 CFG_STATIC_ASSERT(connect_size, sizeof(connect_reply_t) == 28);
 CFG_STATIC_ASSERT(calibration_size, sizeof(calibration_time_data_t) == 8);
+
+/* 设备状态应答的 DATA：定长结构，字段顺序和上位机的 ToolStatus 一致 */
+#define CFG_TOOL_STATUS_SIZE    152
+typedef struct
+{
+    uint32_t uptime_sec;
+    uint16_t mqtt_port;
+    uint8_t  flags;             /* 见下面 CFG_STATUS_* 位 */
+    uint8_t  serial_master;     /* 串口 Modbus 主站在跑 */
+    char     cell_ip[20];
+    char     eth_ip[20];
+    char     eth_mask[20];
+    char     eth_gw[20];
+    char     mqtt_server[50];
+    char     version[10];
+    uint8_t  reserved[4];
+}tool_status_t;
+CFG_STATIC_ASSERT(tool_status_size, sizeof(tool_status_t) == CFG_TOOL_STATUS_SIZE);
+
+#define CFG_STATUS_CELL_PRESENT     (1 << 0)    /* 4G 网卡存在 */
+#define CFG_STATUS_CELL_LINK_UP     (1 << 1)    /* 4G 拿到地址 */
+#define CFG_STATUS_ETH_LINK_UP      (1 << 2)    /* 以太网链路 up */
+#define CFG_STATUS_MQTT_ENABLE      (1 << 3)    /* 配置里启用了 MQTT */
+#define CFG_STATUS_MQTT_CONNECTED   (1 << 4)    /* MQTT 已连上 */
+#define CFG_STATUS_TCP_SLAVE        (1 << 5)    /* Modbus TCP 从站在跑 */
+#define CFG_STATUS_SERIAL_SLAVE     (1 << 6)    /* 串口 Modbus 从站在跑 */
+#define CFG_STATUS_TCP_MASTER       (1 << 7)    /* Modbus TCP 主站已连上 */
+
+/*
+ * 状态采集回调，由业务层注册（config_tool 本身不依赖网络和 RT-Thread）。
+ * 返回 0 成功，负数失败；失败时回 CFG_TOOL_ERR_UNSUPPORTED。
+ */
+void config_tool_set_status_hook(int (*fill)(uint8_t *out, uint16_t size));
 
 /*
  * 处理一帧请求。

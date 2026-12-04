@@ -10,4 +10,7 @@
  */
 int init_mb_serial_master_bll(void);
 
+/* 主站任务是否已启动（设备状态页用） */
+int mb_serial_master_bll_running(void);
+
 #endif

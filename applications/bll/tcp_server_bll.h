@@ -9,4 +9,7 @@
  */
 int init_tcp_server_bll(void);
 
+/* 从站是否已启动（设备状态页用） */
+int tcp_server_bll_running(void);
+
 #endif
