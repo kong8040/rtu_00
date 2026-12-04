@@ -103,3 +103,4 @@ int board_uart_write(int id, const uint8_t *buf, uint16_t len)
         return BOARD_UART_ERR_ARG;
     return (int)rt_device_write(uart_dev[id], 0, buf, len);
 }
+
