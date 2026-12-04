@@ -1,5 +1,8 @@
 #include <rtthread.h>
 
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
+
 #include "board_adc.h"
 #include "power.h"
 
@@ -38,3 +41,5 @@ static int power_test(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(power_test, power outage judge test);
+
+#endif /* ENABLE_SELF_TEST */

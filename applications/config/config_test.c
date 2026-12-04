@@ -3,6 +3,9 @@
 #include <string.h>
 
 #include <rtthread.h>
+
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
 #include <fal.h>
 
 #include "config_store.h"
@@ -249,3 +252,5 @@ int cfg_opt(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(cfg_opt, show or set option: cfg_opt [di do ai [serial]]);
+
+#endif /* ENABLE_SELF_TEST */

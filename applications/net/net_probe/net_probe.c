@@ -11,6 +11,9 @@
  */
 
 #include <rtthread.h>
+
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
 #include <string.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -109,3 +112,5 @@ static void net_probe(int argc, char **argv)
     freeaddrinfo(res);
 }
 MSH_CMD_EXPORT(net_probe, check which netdev a new socket lands on: net_probe <netdev> [host] [port]);
+
+#endif /* ENABLE_SELF_TEST */

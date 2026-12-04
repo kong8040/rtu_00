@@ -4,6 +4,10 @@
 #define SOC_STM32F407VE
 #define BOARD_STM32F407_LCKFB
 
+/* Project options */
+/* Self-test commands: 1 = build all *_test commands, 0 = exclude them (release build) */
+#define ENABLE_SELF_TEST 1
+
 /* RT-Thread Kernel */
 
 /* klibc options */

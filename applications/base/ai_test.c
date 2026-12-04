@@ -5,6 +5,9 @@
 
 #include <rtthread.h>
 
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
+
 #include "board_ai.h"
 #include "config/config.h"
 #include "ai.h"
@@ -225,3 +228,5 @@ int ai_test(int argc, char **argv)
     return pass ? 0 : -1;
 }
 MSH_CMD_EXPORT(ai_test, ai self-test: ai_test [status | reg <n> | sel <ch> | release]);
+
+#endif /* ENABLE_SELF_TEST */

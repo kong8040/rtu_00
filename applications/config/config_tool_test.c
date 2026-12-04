@@ -5,6 +5,9 @@
 
 #include <rtthread.h>
 
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
+
 #include "common/crc.h"
 #include "sys/sys_time.h"
 #include "config_tool.h"
@@ -392,3 +395,5 @@ int cfgtool_hex(int argc, char **argv)
     return -1;
 }
 MSH_CMD_EXPORT(cfgtool_hex, config tool console bridge: cfgtool_hex clr|add <hex>|run);
+
+#endif /* ENABLE_SELF_TEST */

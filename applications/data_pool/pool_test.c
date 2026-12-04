@@ -4,6 +4,9 @@
 
 #include <rtthread.h>
 
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
+
 #include "sys/sys_tick.h"
 #include "data_pool.h"
 
@@ -192,3 +195,5 @@ static void master_write(int argc, char **argv)
     rt_kprintf("things_handle_push(%s) = %d\n", json, n);
 }
 MSH_CMD_EXPORT(master_write, push a cloud write to a master point: master_write <tag> <value>);
+
+#endif /* ENABLE_SELF_TEST */

@@ -1,4 +1,7 @@
 #include <rtthread.h>
+
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
 #include <string.h>
 
 #include "sys/event.h"
@@ -109,3 +112,5 @@ static int serial_test(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(serial_test, serial port test);
+
+#endif /* ENABLE_SELF_TEST */

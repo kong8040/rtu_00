@@ -3,6 +3,9 @@
 #include <string.h>
 
 #include <rtthread.h>
+
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
 #include <drv_gpio.h>
 
 #include "board_io.h"
@@ -245,3 +248,5 @@ int io_test(int argc, char **argv)
     return pass ? 0 : -1;
 }
 MSH_CMD_EXPORT(io_test, io self-test: io_test [status | do <ch> <0|1|2>]);
+
+#endif /* ENABLE_SELF_TEST */

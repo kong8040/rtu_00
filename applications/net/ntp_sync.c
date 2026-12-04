@@ -195,6 +195,7 @@ static void ntp_task(void *arg)
 }
 
 /* 板上测试命令：ntp_test。同步执行一次校时（会修改设备时间），打印结果 */
+#if ENABLE_SELF_TEST
 static int ntp_test(int argc, char **argv)
 {
     struct tm tm;
@@ -214,6 +215,7 @@ static int ntp_test(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(ntp_test, sync time from NTP once: ntp_test [server]);
+#endif /* ENABLE_SELF_TEST */
 
 int init_ntp_sync(void)
 {

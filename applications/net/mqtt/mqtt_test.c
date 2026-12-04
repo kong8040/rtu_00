@@ -10,6 +10,9 @@
  */
 
 #include <rtthread.h>
+
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
 #include <stdlib.h>
 #include <string.h>
 #include "core_mqtt_config.h"
@@ -145,3 +148,5 @@ out:
     rt_free(buf);
 }
 MSH_CMD_EXPORT(mqtt_test, coreMQTT test: mqtt_test [host] [port]);
+
+#endif /* ENABLE_SELF_TEST */

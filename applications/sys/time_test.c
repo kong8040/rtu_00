@@ -5,6 +5,9 @@
 
 #include <rtthread.h>
 
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
+
 #include "board_rtc.h"
 #include "sys_time.h"
 
@@ -106,3 +109,5 @@ int time_test(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(time_test, time self-test: time_test [init|raw|stress|set Y M D h m s]);
+
+#endif /* ENABLE_SELF_TEST */

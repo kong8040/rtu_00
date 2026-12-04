@@ -2,6 +2,9 @@
 
 #include <rtthread.h>
 
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
+
 #include "sntp.h"
 
 /* 板上测试命令：sntp_test。纯逻辑自测，不碰网络，不改变设备时间 */
@@ -142,3 +145,5 @@ static int sntp_test(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(sntp_test, SNTP packet logic self-test);
+
+#endif /* ENABLE_SELF_TEST */

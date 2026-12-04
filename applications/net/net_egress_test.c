@@ -1,6 +1,9 @@
 #include <string.h>
 
 #include <rtthread.h>
+
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
 #include <sys/socket.h>
 #include <sal_low_lvl.h>
 #include <netdev.h>
@@ -134,3 +137,5 @@ static int egress_test(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(egress_test, network egress test);
+
+#endif /* ENABLE_SELF_TEST */

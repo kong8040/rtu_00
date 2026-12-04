@@ -1432,3 +1432,56 @@
 - AI 数值准确度（需要标准信号源）、拔掉 CS1237 时的报错。
 - 硬件看门狗 WDI 的物理连接。
 - 真实云平台；真正的物联网专用卡的专网注册；4G 上 MQTT 的真实数据收发（需要公网可达的 broker）。
+
+---
+
+## 33. 自测命令总开关 ENABLE_SELF_TEST（已修改，板上验证；提交见下）
+
+**问题**：所有自测命令（`*_test.c`）合计约 49KB Flash（code 38,310 + 只读数据 10,548，见第 32 节），发布版用不到，Bootloader 规划的应用空间只有 448KB，需要能一次性关掉。
+
+**已确认的决定（用户，2026-12-04）**：加总开关，默认打开保持现在的行为，发布版设 0 把所有自测命令排除。
+
+**修改**
+
+1. `rtconfig.h` 加 `#define ENABLE_SELF_TEST 1`（英文注释——`rtconfig.h` 里不能写中文，scons 用 gbk 读它会报 UnicodeDecodeError）。
+2. 下列文件的内容整体用 `#if ENABLE_SELF_TEST` 包住：`base/ai_test.c`、`base/io_test.c`、`base/power_test.c`、`base/serial_test.c`、`base/sntp_test.c`、`config/config_test.c`、`config/config_tool_test.c`、`data_pool/pool_test.c`、`net/mqtt/mqtt_test.c`、`net/net_egress_test.c`、`net/net_probe/net_probe.c`、`protocol/modbus/mb_master_test.c`、`sys/time_test.c`，以及 `net/ntp_sync.c` 里的 `ntp_test` 命令。
+3. 不用 SConscript 过滤源文件：设 0 时这些文件编译成空的翻译单元，链接后不占 Flash，省掉每次切换都要 `scons --target=mdk5` 重新生成工程这一步。
+4. 板级调试命令（`board_adc`、`board_led`、`board_lte`、`board_io`、`board_wdt`、`cell_at`、`list`）和 `task.c` 的 `ccm_info` 不受开关影响：它们是现场排障用的，代码量小。
+
+**行为变化**：`ENABLE_SELF_TEST` 为 0 时没有这些命令（`help` 里不出现，输入命令提示 not found），其它功能不变。
+
+**验证（板上，2026-12-04）**：开关为 1 和 0 各编译一次，都是 0 错误、无未定义符号。
+
+| ENABLE_SELF_TEST | Code | RO-data | Code+RO | 警告 |
+|---|---|---|---|---|
+| 1（默认，改动前的值） | 317,416 | 54,736 | 372,152 | 13 |
+| 0 | 276,520 | 43,748 | 320,268 | 11 |
+
+净省 **51,884 字节（约 50.7KB）**，比第 32 节估的 49KB 略多（还带走了 `ntp_test`）。改回 1 后编译结果是 317,416 / 54,736、13 个警告，和改动前完全一致，默认行为没变。
+
+板上：
+- 开关 0 的固件：`sntp_test`、`io_test status`、`ntp_test` 都提示 `command not found`；`cell_at AT+CPIN?` 这类板级命令还在，4G 初始化、日志都正常。
+- 开关 1 的固件：`io_test status`（DI 8/8、DO 4/4）、`sntp_test` ALL PASS 正常。
+- 提交前的固定值是 **1**，发布版改成 0 再编译。
+
+**局限**：`help` 输出太长，没有逐条比对命令列表，只抽查了 3 个自测命令和 1 个板级命令；板级调试命令（`board_*`、`cell_at`、`ccm_info`）和 `list` 仍然编进发布版（约几 KB，现场排障要用），要彻底精简得另开关。
+
+---
+
+## 34. 按键短按切换配置口/控制台（已修改，待板上验证）
+
+**问题**：UART1 是作上位机配置口还是调试控制台由 `CFG_PORT_SHARE_CONSOLE` 编译期常量决定（`base/serial_port.h`），调试时要在控制台看日志、又要用配置口测串口协议，只能改宏重新编译烧录。
+
+**已确认的决定（用户，2026-12-04）**：做按键切换。短按切换，长按 5 秒恢复默认不变；开机默认是控制台。
+
+**修改**
+
+1. 新增 `board/ports/board_console.c/.h`：注册一个只吞数据的空字符设备（`nullcon`）；`board_console_detach()` 把控制台和 shell 都切到空设备（同时关掉 uart1 的两次引用），`board_console_attach()` 切回 `uart1`（`rt_console_set_device` + `finsh_set_device`，重新设 shell 的接收回调）。
+2. `board/ports/board_uart.c` 新增 `board_uart_close(id)`：清接收回调、关设备、清 `uart_dev[id]`。
+3. `base/serial_port.c` 把配置口的打开代码抽成 `open_config_port()`，新增 `serial_port_config_open()` / `serial_port_config_close()` 供运行时切换；`CFG_PORT_SHARE_CONSOLE` 为 1 时开机仍不打开配置口。
+4. `bll/serial_port_bll.c` 新增 `serial_port_bll_config_mode(int on)` 和 `serial_port_bll_config_mode_get()`：切换时用新增的 `SERIAL_PORT_MUTEX` 和串口任务互斥（串口任务读端口、切换动作同时进行会把读缓冲释放掉）；打开时补建事件、置 `port_active[SERIAL_PORT_CONFIG]`，关闭时先清标志再关端口。
+5. `bll/idle_bll.c`：`scan_key()` 改为返回 短按/长按；长按（≥20 圈，约 5 秒）仍是恢复默认并重启，短按（1~19 圈，约 0.25~4.75 秒）调用切换。切换前打日志（切到配置口后日志就没有输出了）。配置模式下运行灯常亮，便于分辨当前状态。
+
+**行为变化**：短按按键不再无动作；切到配置口后控制台和日志全部静默（UART1 被配置口占用），再短按一次恢复。
+
+**验证（计划）**：J-Link 拉低 PE6 模拟短按，观察控制台静默/恢复；切到配置口后用脚本发一帧合法的配置协议帧，应答应与 UDP 配置通道一致；长按 5 秒恢复默认仍正常；切换期间和切换后跑一会业务（Modbus RTU 轮询、配置口帧）不重启。

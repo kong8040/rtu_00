@@ -1,5 +1,8 @@
 
 #include <rtthread.h>
+
+/* 自测命令总开关，rtconfig.h 的 ENABLE_SELF_TEST 为 0 时整个文件不编译 */
+#if ENABLE_SELF_TEST
 #include <string.h>
 
 #include "common/crc.h"
@@ -330,3 +333,5 @@ static void mb_master_test(int argc, char **argv)
     rt_kprintf("mb_master_test: %s\n", pass ? "ALL PASS" : "FAILED");
 }
 MSH_CMD_EXPORT(mb_master_test, Modbus master logic self test);
+
+#endif /* ENABLE_SELF_TEST */
