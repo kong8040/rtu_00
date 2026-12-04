@@ -31,6 +31,9 @@ void board_uart_set_rx_cb(board_uart_rx_cb_t cb);
 int board_uart_open(int id, uint32_t baud, uint8_t data_bits, uint8_t stop_bits,
                     uint8_t parity, uint16_t rx_bufsz);
 
+/* 关闭端口：清接收通知、关闭设备、清记录。端口没打开过返回参数错误 */
+int board_uart_close(int id);
+
 /* 读：返回实际读到的字节数，没有数据返回 0，端口无效返回负数 */
 int board_uart_read(int id, uint8_t *buf, uint16_t size);
 

@@ -99,6 +99,43 @@ int serial_port_send(uint8_t id, const uint8_t *buf, uint16_t len)
     return board_uart_write(id, buf, len);
 }
 
+/* 打开上位机配置口（UART1）。开机时 CFG_PORT_SHARE_CONSOLE 为 1 不调用，由按键切换时调用 */
+static int open_config_port(void)
+{
+    serial_port_mng_t *m = &serial_port_mng[SERIAL_PORT_CONFIG];
+    int ret;
+
+    m->recv_buf = cfg_recv_buf;
+    m->recv_size = SERIAL_CFG_RECV_SIZE;
+    port_baud[SERIAL_PORT_CONFIG] = SERIAL_CFG_BAUD;
+    ret = board_uart_open(SERIAL_PORT_CONFIG, SERIAL_CFG_BAUD, 8, 1, BOARD_UART_PARITY_NONE,
+                          SERIAL_CFG_DRV_RXBUF);
+    if(ret == BOARD_UART_OK)
+    {
+        m->ready = 1;
+        return 1;
+    }
+    LOG(ERR, "config port open failed:%d, skipped\n", ret);
+    return 0;
+}
+
+int serial_port_config_open(void)
+{
+    if(serial_port_mng[SERIAL_PORT_CONFIG].ready)
+    {
+        return 1;
+    }
+    return open_config_port();
+}
+
+void serial_port_config_close(void)
+{
+    board_uart_close(SERIAL_PORT_CONFIG);
+    serial_port_mng[SERIAL_PORT_CONFIG].ready = 0;
+    serial_port_mng[SERIAL_PORT_CONFIG].recv_len = 0;
+    serial_port_mng[SERIAL_PORT_CONFIG].drop_cnt = 0;
+}
+
 int init_serial_port(void)
 {
     serial_port_mng_t *m;
@@ -132,24 +169,13 @@ int init_serial_port(void)
     }
 
 #if !CFG_PORT_SHARE_CONSOLE
+    ready += open_config_port();
+#else
+    /* 端口不打开，但缓冲和波特率先接好，短按切换时直接用 */
     m = &serial_port_mng[SERIAL_PORT_CONFIG];
     m->recv_buf = cfg_recv_buf;
     m->recv_size = SERIAL_CFG_RECV_SIZE;
     port_baud[SERIAL_PORT_CONFIG] = SERIAL_CFG_BAUD;
-    ret = board_uart_open(SERIAL_PORT_CONFIG, SERIAL_CFG_BAUD, 8, 1, BOARD_UART_PARITY_NONE,
-                          SERIAL_CFG_DRV_RXBUF);
-    if(ret == BOARD_UART_OK)
-    {
-        m->ready = 1;
-        ready++;
-    }
-    else
-    {
-        LOG(ERR, "config port open failed:%d, skipped\n", ret);
-    }
-#else
-    (void)cfg_recv_buf;
-    (void)port_baud;
 #endif
     return ready;
 }

@@ -28,6 +28,9 @@ int init_event(int arg)
 {
     if(arg < 0 || arg >= MAX_EVENT_NUM) return -1;
     char str[20];
+    /* 已经建过就直接返回：重复建会覆盖旧指针、把旧对象泄漏掉
+     * （运行中反复切换配置口会重复调用） */
+    if(event[arg] != RT_NULL) return 0;
     snprintf(str, sizeof(str), "event%d", arg);
     event[arg] = rt_event_create(str, RT_IPC_FLAG_PRIO);
     if(event[arg] == RT_NULL)

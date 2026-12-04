@@ -18,8 +18,9 @@
 #define SERIAL_CFG_RECV_SIZE    1300    /* 上位机口接收缓冲，网口同值，不会 IP 分片 */
 
 /*
- * 1：UART1 留给控制台，上位机口不初始化（调试期）；
- * 0：UART1 作上位机配置口。
+ * 1：开机时 UART1 留给控制台，上位机口不打开（调试期默认）；
+ * 0：开机时 UART1 作上位机配置口。
+ * 两个值都不影响运行时的按键切换：短按可以在配置口和控制台之间来回切（见 serial_port_bll）。
  */
 #define CFG_PORT_SHARE_CONSOLE  1
 
@@ -50,5 +51,13 @@ int serial_port_is_ready(uint8_t id);
 
 /* 按 option.serial_num 和配置打开各端口，找不到设备的端口标记为不可用。返回可用端口数 */
 int init_serial_port(void);
+
+/*
+ * 运行中打开/关闭上位机配置口（UART1，固定 115200 8N1）。
+ * 打开时假定 UART1 当前没有被控制台占用（调用者负责先摘掉控制台）。
+ * serial_port_config_open 返回正数表示端口可用，<=0 表示失败但配置口缓冲已接好。
+ */
+int serial_port_config_open(void);
+void serial_port_config_close(void);
 
 #endif

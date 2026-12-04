@@ -1,6 +1,8 @@
 
 #include <stdint.h>
 
+#include <rtthread.h>
+
 #include "sys/log.h"
 #include "sys/event.h"
 #include "sys/task.h"
@@ -11,6 +13,7 @@
 #include "config/config_tool.h"
 #include "base/serial_port.h"
 #include "base/soft_wdg.h"
+#include "board_console.h"
 #include "protocol/modbus/mb_frame.h"
 #include "mb_slave_bll.h"
 #include "serial_port_bll.h"
@@ -22,6 +25,14 @@
 #define MB_ADDR_MIN             1
 #define REPLY_DELAY_STEP_MS     100     /* 应答延时的分段长度，每段上报一次软件看门狗 */
 #define MB_ADDR_MAX             247
+
+/* 切换配置口时拉住串口任务用。只有这一个任务用，初始化后不再释放 */
+static rt_mutex_t mux;
+
+/* 串口任务每圈的上报周期，切换配置口前要让软狗放宽这么久，覆盖住等互斥和切换本身 */
+#define MUX_WDG_MARGIN_MS       1000
+
+static int config_mode;         /* 1：UART1 当前是上位机配置口；0：是调试控制台 */
 
 /* 缓冲是静态的，只有这一个任务使用 */
 static uint8_t cfg_tx_buf[CFG_TOOL_MAX_REPLY + 16];
@@ -96,35 +107,42 @@ static void serial_task(void *arg)
         soft_wdg_report(wdg_id);
         for(id = 0; id < SERIAL_PORT_TOTAL; id++)
         {
+            /* 本任务不释放这个互斥量：运行中的配置口开关由别的任务等它 */
+            rt_mutex_take(mux, RT_WAITING_FOREVER);
             if(!port_active[id])
             {
+                rt_mutex_release(mux);
                 continue;
             }
             if(recv_event(SERIAL_RECV_EVENT_0 + id, SERIAL_WAIT_TIME) < 0)
             {
+                rt_mutex_release(mux);
                 continue;
             }
             len = serial_port_recv(id);
-            if(len <= 0)
+            if(len > 0)
             {
-                continue;
-            }
-            m = &serial_port_mng[id];
-            if(id == SERIAL_PORT_CONFIG)
-            {
-                if(handle_config_frame(m))
+                m = &serial_port_mng[id];
+                if(id == SERIAL_PORT_CONFIG)
                 {
-                    delay_ms(RESET_DELAY_MS);
-                    sys_reset();
+                    if(handle_config_frame(m))
+                    {
+                        delay_ms(RESET_DELAY_MS);
+                        sys_reset();
+                    }
+                }
+                else
+                {
+                    handle_biz_frame(id, m);
                 }
             }
-            else
-            {
-                handle_biz_frame(id, m);
-            }
+            rt_mutex_release(mux);
         }
     }
 }
+
+/* 本次上电有没有创建串口任务：没创建时按键切换没有意义，直接拒绝 */
+static int task_started;
 
 int init_serial_port_bll(void)
 {
@@ -132,6 +150,12 @@ int init_serial_port_bll(void)
     int active = 0;
     int ret;
 
+    mux = rt_mutex_create("ser_mux", RT_IPC_FLAG_PRIO);
+    if(mux == RT_NULL)
+    {
+        LOG(ERR, "serial mutex create failed\n");
+        return -1;
+    }
     if(init_serial_port() <= 0)
     {
         LOG(INFO, "no serial port available\n");
@@ -173,11 +197,111 @@ int init_serial_port_bll(void)
     ret = task_create("serial", serial_task, NULL, SERIAL_TASK_STACK, SERIAL_TASK_PRIORITY);
     if(ret == 0)
     {
+        task_started = 1;
         wdg_id = soft_wdg_register("serial");
         if(wdg_id < 0)
         {
             LOG(ERR, "serial task register soft wdg failed\n");
         }
     }
+    return ret;
+}
+
+int serial_port_bll_config_mode_get(void)
+{
+    return config_mode;
+}
+
+/* 切换时板子的状态：控制台有没有被摘掉、串口口是不是开成了配置口。
+ * 切换失败（比如配置口打不开）时要按这两个标志回退，不能只看 config_mode。 */
+static int console_off;
+static int port_on;
+
+static int config_mode_on(void)
+{
+    if(port_on)
+    {
+        return 0;
+    }
+    /*
+     * 顺序不能反：先摘控制台，uart1 上控制台和 shell 的两次引用都释放、
+     * 驱动缓冲被释放之后，才能按配置口的参数（115200 8N1、1536 字节缓冲）重新打开。
+     * 先打开再摘控制台会把刚打开的端口又关掉：引用归零，接收回调被清空、RX 中断关闭，
+     * 表现是数据到了芯片（IDLE 置位）但串口任务收不到事件。
+     */
+    board_console_detach();
+    console_off = 1;
+    if(init_event(SERIAL_RECV_EVENT_0 + SERIAL_PORT_CONFIG) < 0)
+    {
+        LOG(ERR, "config mode: create event failed, switch aborted\n");
+        goto __rollback;
+    }
+    if(!serial_port_config_open())
+    {
+        goto __rollback;
+    }
+    port_on = 1;
+    port_active[SERIAL_PORT_CONFIG] = 1;
+    config_mode = 1;
+    LOG(INFO, "console detached, uart1 switched to config port\n");
+    return 0;
+
+__rollback:
+    if(port_on)
+    {
+        port_active[SERIAL_PORT_CONFIG] = 0;
+        serial_port_config_close();
+        port_on = 0;
+    }
+    if(console_off)
+    {
+        board_console_attach();
+        console_off = 0;
+    }
+    config_mode = 0;
+    LOG(ERR, "config mode: switch aborted, console kept\n");
+    return -1;
+}
+
+static void config_mode_off(void)
+{
+    if(config_mode)
+    {
+        /* 先清标志再关端口：串口任务在互斥量上等，清完标志就不会再读这个端口 */
+        port_active[SERIAL_PORT_CONFIG] = 0;
+        serial_port_config_close();
+        port_on = 0;
+        config_mode = 0;
+    }
+    if(console_off)
+    {
+        board_console_attach();
+        console_off = 0;
+    }
+    LOG(INFO, "uart1 switched back to console\n");
+}
+
+int serial_port_bll_config_mode(int on)
+{
+    int ret;
+
+    if(!task_started)
+    {
+        LOG(ERR, "switch config mode: serial task not running\n");
+        return -1;
+    }
+    /* 等锁期间串口任务不该被软狗判成卡死 */
+    soft_wdg_allow(wdg_id, MUX_WDG_MARGIN_MS);
+    rt_mutex_take(mux, RT_WAITING_FOREVER);
+    if(on)
+    {
+        ret = config_mode ? 0 : config_mode_on();
+    }
+    else
+    {
+        config_mode_off();
+        ret = 0;
+    }
+    rt_mutex_release(mux);
     return ret;
 }

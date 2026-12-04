@@ -15,6 +15,7 @@
 #include "base/power.h"
 #include "board_gpio.h"
 #include "board_wdt.h"
+#include "serial_port_bll.h"
 #include "idle_bll.h"
 
 #define IDLE_TASK_STACK         1536    /* LOG 本身约占 500 字节，1024 实测用到 72% */
@@ -25,10 +26,19 @@
 #define RESTART_GUARD_MS        60000   /* 开机 60 秒内不做定时重启，避免重启循环 */
 #define RESET_DELAY_MS          200     /* 日志、应答发出去需要的时间，复位前等一下 */
 
-static int key_hold_loops;      /* 连续按住的圈数 */
-static int key_armed;           /* 已按满 5 秒，等松手 */
+/* 按键松手时的结果 */
+#define KEY_NONE                0
+#define KEY_SHORT               1       /* 短按：切换配置口/控制台 */
+#define KEY_LONG                2       /* 按住满 5 秒：恢复默认配置 */
 
-/* 扫描按键。要求连续按住，中途松开就清零；按满 5 秒后运行灯常亮，松手时返回 1 */
+static int key_hold_loops;      /* 连续按住的圈数 */
+static int key_armed;           /* 已按满 5 秒，松手时执行恢复默认 */
+
+/*
+ * 扫描按键。要求连续按住，中途松开就清零；按满 5 秒后运行灯常亮。
+ * 松手时：按满 5 秒返回 KEY_LONG；不到 5 秒返回 KEY_SHORT；没按过返回 KEY_NONE。
+ * 按键在配置口模式下同样有效——这也是切回控制台的唯一办法。
+ */
 static int scan_key(void)
 {
     int fire;
@@ -43,12 +53,44 @@ static int scan_key(void)
         {
             key_armed = 1;
         }
-        return 0;
+        return KEY_NONE;
     }
-    fire = key_armed;
+    if(key_armed)
+    {
+        fire = KEY_LONG;
+    }
+    else if(key_hold_loops > 0)
+    {
+        fire = KEY_SHORT;
+    }
+    else
+    {
+        fire = KEY_NONE;
+    }
     key_hold_loops = 0;
     key_armed = 0;
     return fire;
+}
+
+/* 短按：在配置口和控制台之间切换。切到配置口后日志就没有输出了，所以先打日志 */
+static void toggle_config_mode(void)
+{
+    int on = !serial_port_bll_config_mode_get();
+
+    board_wdt_feed();
+    if(on)
+    {
+        LOG(INFO, "key short press: switch uart1 to config port (console off)\n");
+    }
+    else
+    {
+        LOG(INFO, "key short press: switch uart1 back to console\n");
+    }
+    if(serial_port_bll_config_mode(on) != 0)
+    {
+        /* 失败时控制台已经恢复（或者本来就没切走），这里的日志看得见 */
+        LOG(ERR, "config mode switch failed\n");
+    }
 }
 
 /* 恢复默认配置。保存成功才重启，失败只记日志；恢复默认只写入存储，必须重启才会生效 */
@@ -99,7 +141,7 @@ static void check_timed_restart(void)
 static void idle_task(void *arg)
 {
     const char *name = NULL;
-    int loops = 0, led_on = 0;
+    int loops = 0, led_on = 0, key;
 
     (void)arg;
     /* 任务已经跑起来了，由应用接管硬件狗：先停掉开机时的定时喂狗，马上自己喂一次 */
@@ -120,13 +162,23 @@ static void idle_task(void *arg)
             board_wdt_feed();
         }
 
-        if(scan_key())
+        key = scan_key();
+        if(key == KEY_LONG)
         {
             restore_default();
+        }
+        else if(key == KEY_SHORT)
+        {
+            toggle_config_mode();
         }
 
         if(key_armed)
         {
+            indicator_run(1);
+        }
+        else if(serial_port_bll_config_mode_get())
+        {
+            /* 配置口模式下控制台没有输出，运行灯常亮表示当前状态，再短按切回控制台 */
             indicator_run(1);
         }
         else if(++loops >= LED_TOGGLE_LOOPS)

@@ -5,7 +5,8 @@ objs = []
 cwd  = GetCurrentDir()
 
 # add general drivers
-src = ['board_uart.c']
+# board_console.c：调试控制台的挂载/卸载（短按按键切到上位机配置口时用）
+src = ['board_uart.c', 'board_console.c']
 path =  [cwd]
 
 if GetDepend(['BSP_USING_FAL']):

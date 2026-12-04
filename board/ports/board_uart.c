@@ -78,6 +78,18 @@ int board_uart_open(int id, uint32_t baud, uint8_t data_bits, uint8_t stop_bits,
     return BOARD_UART_OK;
 }
 
+int board_uart_close(int id)
+{
+    if(id < 0 || id >= BOARD_UART_COUNT || uart_dev[id] == RT_NULL)
+        return BOARD_UART_ERR_ARG;
+
+    /* 先清接收通知再关：串口驱动关闭时会释放接收缓冲，回调里不能再碰它 */
+    rt_device_set_rx_indicate(uart_dev[id], RT_NULL);
+    rt_device_close(uart_dev[id]);
+    uart_dev[id] = RT_NULL;
+    return BOARD_UART_OK;
+}
+
 int board_uart_read(int id, uint8_t *buf, uint16_t size)
 {
     if(id < 0 || id >= BOARD_UART_COUNT || buf == RT_NULL || uart_dev[id] == RT_NULL)
