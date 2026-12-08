@@ -67,7 +67,14 @@ int board_uart_open(int id, uint32_t baud, uint8_t data_bits, uint8_t stop_bits,
     else
         config.parity = PARITY_NONE;
     config.rx_bufsz = rx_bufsz;
-    config.tx_bufsz = 64;
+    /*
+     * 发送缓冲要能装下整个最长应答。原来 64 字节，超过部分由驱动分多批搬进环形缓冲，
+     * 批与批之间让出 CPU，实测 255 字节的应答在 115200 下分成 2 块、块间空档 17~23ms，
+     * 9600 下分成 8 块、空档 42ms。Modbus RTU 规定帧内字符间隔不能超过 3.5 个字符时间
+     * （115200 是 0.3ms、9600 是 3.65ms），空档超标后第三方主站会把一个应答当成多个坏帧丢弃。
+     * 最长应答 = Modbus RTU 满帧 256 字节 + 安全余量，取 320（见 fix-log 第 44 节）
+     */
+    config.tx_bufsz = 320;
 
     rt_device_control(dev, RT_DEVICE_CTRL_CONFIG, &config);
     if(rt_device_open(dev, RT_DEVICE_FLAG_RX_NON_BLOCKING | RT_DEVICE_FLAG_TX_BLOCKING) != RT_EOK)
