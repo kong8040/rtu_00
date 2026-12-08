@@ -12,8 +12,19 @@
 #define AI_TASK_STACK       1536
 #define AI_TASK_PRIORITY    10
 #define ADC_FULL_SCALE      ((float)BOARD_AI_FULL_SCALE)
-#define VOLTAGE_RANGE_V     10.0f
-#define CURRENT_RANGE_MA    40.16f      /* 10 V / 249 Ω */
+/*
+ * 新板 JW02_1V1（第 15 页）：CS1237 的 REFI 由 REF3025 供 2.5 V，PGA=1，
+ * 差分满量程 = VREF / (2 × PGA) = ±1.25 V。前端每路一个 56 Ω 0.10% 采样电阻，
+ * 电流转成电压后经 GS8554 跟随器、74HC4051 进 CS1237，没有偏置也没有分压。
+ *   V_ADC   = I × 56
+ *   LSB     = 2.5 / (2 × 8388607) = 1.490116e-7 V
+ *   电流系数 = 2.5 × 1000 / (2 × 8388607 × 56) = 2.660922e-6 mA/码值
+ * 20 mA 对应 1.120 V、码值 7,516,192；满量程码值对应 1.25 / 56 × 1000 = 22.3214 mA。
+ * 本版硬件 R337 贴 0R、R338 不贴，没有分压网络，所以只做电流型。
+ */
+#define ADC_VREF_V          1.25f       /* ±满量程差分电压 */
+#define SHUNT_OHM           56.0f       /* 每路采样电阻 */
+#define CURRENT_RANGE_MA    (ADC_VREF_V * 1000.0f / SHUNT_OHM)   /* 22.3214 mA */
 
 static int ai_num;
 static float ai_value[BOARD_AI_NUM];
@@ -29,22 +40,19 @@ int ai_convert(int32_t code, int mode, float *value)
     {
         return -1;
     }
+    /* 本版硬件只有电流型：R337 贴 0R、R338 不贴，没有分压，电压型换算不出来。
+     * 配置结构和上位机的模式字段保留，这里只拒绝电压型 */
+    if(mode != CURRENT_TYPE)
+    {
+        return -1;
+    }
     /* 负值（输入反接或低于零点）旧代码一律当 0 */
     if(code < 0)
     {
         code = 0;
     }
-    if(mode == CURRENT_TYPE)
-    {
-        *value = (float)code * CURRENT_RANGE_MA / ADC_FULL_SCALE;
-        return 0;
-    }
-    if(mode == VOLTAGE_TYPE)
-    {
-        *value = (float)code * VOLTAGE_RANGE_V / ADC_FULL_SCALE;
-        return 0;
-    }
-    return -1;
+    *value = (float)code * CURRENT_RANGE_MA / ADC_FULL_SCALE;
+    return 0;
 }
 
 static void ai_task(void *arg)
@@ -97,6 +105,14 @@ int init_ai(void)
     if(ai_num == 0)
     {
         return 0;
+    }
+
+    /* 本版硬件只支持电流型。旧 Flash 里存的是电压型时配置校验会拦下来回默认值，
+     * 这里再挡一次，免得每一路都换算失败、全部标成无效还以为板子坏了 */
+    if(ai_cfg.mode != CURRENT_TYPE)
+    {
+        LOG(ERR, "ai mode %d is not supported by this board (current only), AI disabled\n", ai_cfg.mode);
+        return -1;
     }
 
     /* ADC 在位且配置读回一致才启动采集，否则每一路都要空等一遍超时 */

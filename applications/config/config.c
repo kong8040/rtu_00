@@ -190,7 +190,8 @@ int config_validate(config_blob_t *b)
 
     if(b->do_cfg.out_mode > RESTART_HOLD) return -4;
 
-    if(b->ai_cfg.mode > VOLTAGE_TYPE) return -5;
+    /* 本版硬件 JW02_1V1 没有分压网络，只支持电流型。枚举和字段保留，电压型不接受 */
+    if(b->ai_cfg.mode != CURRENT_TYPE) return -5;
     for(i = 0; i < MAX_AI_NUM; i++)
     {
         if(is_nan(b->ai_cfg.slope[i]) || is_nan(b->ai_cfg.offset[i])) return -5;

@@ -38,23 +38,28 @@ static int test_convert(void)
     float v = -1;
     int pass = 1;
 
-    pass &= check("voltage: full scale code is 10 V",
-                  ai_convert(8388607, VOLTAGE_TYPE, &v) == 0 && near(v, 10.0f, 0.0001f));
-    pass &= check("voltage: half scale code is 5 V",
-                  ai_convert(4194304, VOLTAGE_TYPE, &v) == 0 && near(v, 5.0f, 0.001f));
-    pass &= check("voltage: 0 code is 0 V", ai_convert(0, VOLTAGE_TYPE, &v) == 0 && v == 0.0f);
-    pass &= check("current: full scale code is 40.16 mA",
-                  ai_convert(8388607, CURRENT_TYPE, &v) == 0 && near(v, 40.16f, 0.0001f));
-    pass &= check("current: 4 mA and 20 mA codes",
-                  ai_convert((int32_t)(4.0f / 40.16f * 8388607.0f), CURRENT_TYPE, &v) == 0 && near(v, 4.0f, 0.001f) &&
-                  ai_convert((int32_t)(20.0f / 40.16f * 8388607.0f), CURRENT_TYPE, &v) == 0 && near(v, 20.0f, 0.001f));
-    pass &= check("same code reads 4.016 times larger as mA than as V",
-                  (ai_convert(1000000, CURRENT_TYPE, &v) == 0) && near(v / (1000000.0f * 10.0f / 8388607.0f), 4.016f, 0.001f));
+    /* 新板 JW02_1V1：REF3025 供 2.5 V，差分满量程 ±1.25 V，56 Ω 采样。
+     * 满量程码值对应 1.25 / 56 × 1000 = 22.3214 mA；
+     * 4 mA = 0.224 V = 码值 1,503,238，20 mA = 1.120 V = 码值 7,516,192 */
+    pass &= check("current: full scale code is 22.3214 mA",
+                  ai_convert(8388607, CURRENT_TYPE, &v) == 0 && near(v, 22.3214f, 0.001f));
+    pass &= check("current: 20 mA is code 7516192",
+                  ai_convert(7516192, CURRENT_TYPE, &v) == 0 && near(v, 20.0f, 0.001f));
+    pass &= check("current: 4 mA is code 1503238",
+                  ai_convert(1503238, CURRENT_TYPE, &v) == 0 && near(v, 4.0f, 0.001f));
+    pass &= check("current: 12 mA is exactly half way between 4 and 20 mA codes",
+                  ai_convert(4509715, CURRENT_TYPE, &v) == 0 && near(v, 12.0f, 0.002f));
+    pass &= check("current: 0 code is 0 mA", ai_convert(0, CURRENT_TYPE, &v) == 0 && v == 0.0f);
+    pass &= check("current: one code is 2.660922e-6 mA",
+                  ai_convert(1, CURRENT_TYPE, &v) == 0 && near(v, 2.660922e-6f, 1e-12f));
     pass &= check("negative codes give 0, like the old code",
-                  ai_convert(-1, VOLTAGE_TYPE, &v) == 0 && v == 0.0f &&
+                  ai_convert(-1, CURRENT_TYPE, &v) == 0 && v == 0.0f &&
                   ai_convert(-700, CURRENT_TYPE, &v) == 0 && v == 0.0f &&
                   ai_convert(-8388608, CURRENT_TYPE, &v) == 0 && v == 0.0f);
+    /* 本版硬件没有分压网络，电压型应当被拒绝，配置里的模式字段仍然保留 */
     v = 123.0f;
+    pass &= check("voltage mode rejected by this board, the value is left alone",
+                  ai_convert(1000, VOLTAGE_TYPE, &v) == -1 && v == 123.0f);
     pass &= check("unknown mode rejected and the value is left alone",
                   ai_convert(1000, 7, &v) == -1 && v == 123.0f);
     pass &= check("NULL output rejected", ai_convert(1000, CURRENT_TYPE, NULL) == -1);
@@ -100,8 +105,8 @@ static void show_status(void)
     uint8_t reg = 0;
 
     rt_kprintf("mode: %s, channels %d/%d (configured/board), adc first ready %d ms, init %d ms\n",
-               ai_cfg.mode == CURRENT_TYPE ? "current (mA)" : "voltage (V)", ai_count(), BOARD_AI_NUM,
-               board_ai_first_ready_ms(), board_ai_init_ms());
+               ai_cfg.mode == CURRENT_TYPE ? "current (mA)" : "voltage (V) not supported by this board",
+               ai_count(), BOARD_AI_NUM, board_ai_first_ready_ms(), board_ai_init_ms());
     if(ai_hold(1) == 0)
     {
         r = board_ai_reg_read(&reg);

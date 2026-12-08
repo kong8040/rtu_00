@@ -12,7 +12,12 @@
 #define AIN_S1          GET_PIN(E, 0)
 #define AIN_S2          GET_PIN(E, 1)
 #define RTD_CS          GET_PIN(A, 15)
-#define SETTLE_MS       500     /* 选通后等待输入稳定 */
+/*
+ * 选通后等待输入稳定。模拟建立只要几微秒（56 Ω 对 10 nF 的时间常数 0.56 µs），
+ * 真正要等的是 CS1237 的 Σ-Δ 数字滤波器重建：10 Hz 时一个转换周期 100 ms，
+ * 数据手册要求切换通道后至少 3 个周期，这里留 4 个周期（400 ms）
+ */
+#define SETTLE_MS       400     /* 选通后等待输入稳定 */
 
 int board_ai_select(int ch)
 {
