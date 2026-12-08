@@ -48,6 +48,7 @@
 | UART2 的 RS485 发送方向 | 无（硬件改：拆 R150） | 已完成，RTU 从站 38 项板上通过，见第 42 节 |
 | 串口 RTU 主站上板验证 | 无（无代码改动） | 已完成：轮询、四种读功能码、三种写、非法下行、异常码、超时、坏 CRC、站号错位全部验证，见第 43 节 |
 | 串口长应答分块发送 | 见第 44 节 | 已修改：`tx_bufsz` 64 → 320，分块来自板子侧的问题消除，38 项无回归，见第 44 节 |
+| Bootloader 第一步（独立工程 + 跳转） | 见第 45 节 | 已完成：boot 12 KB 在 0x08000000，app 挪到 0x08010000，RTU 38 项板上通过，见第 45 节 |
 
 ---
 
@@ -1878,3 +1879,82 @@ RT-Thread 的串口驱动会分多次搬进环形缓冲，两次之间让出 CPU
 **回归注意**：`rtu_suite.ps1` 的分帧阈值改成了「3.5 个字符时间、下限 30 ms」。下限不能太小：
 USB 转接器的延迟定时器（约 16 ms）会把长应答分批送到，阈值太紧（试过 4 ms）会把一个完整帧判成结束，
 表现为「read 125 input regs」这一项随机失败。低波特率下仍按 3.5 个字符时间放大。
+
+---
+
+## 45. Bootloader 第一步：独立工程 + 校验 app 并跳转（2026-12-08，新增，板上验证）
+
+**目标**：把 app 挪到 0x08010000，前面 64 KB 给 bootloader。第一步只做「校验 app 向量表合法就跳转」，
+升级功能留到第二步。
+
+**地址规划**
+
+| 区域 | 地址 | 大小 |
+|---|---|---|
+| boot | 0x08000000 ~ 0x0800FFFF | 64 KB |
+| app | 0x08010000 ~ 0x0807FFFF | 448 KB |
+
+**新增文件（`project/boot/`，和 app 同一个 git 仓库）**
+
+- `SConstruct`：自己的一份，`RTT_ROOT` 指 `../rt-thread`，不编 `board/ports`，只编 HAL 头 + 自己的源码。
+- `rtconfig.h`：从 app 的裁剪而来，关掉 FINSH/DFS/FAL/网络/串口/SPI 等；**关掉 `RT_USING_USER_MAIN`**（见问题 2）。
+- `link.sct`：ROM 0x08000000 64 KB。
+- `template.uvprojx`：Keil 工程模板，分散加载路径改成 `.\link.sct`，输出改成 `boot.bin`。
+- `applications/boot_main.c`：`SystemInit`（开 FPU）、`clock_config_168m()`、`app_is_valid()`、`jump_to_app()`。
+- `SConscript`：只返回空组，防止 app 的根 SConscript 扫到 boot 的源码。
+- `.gitignore`：生成文件不入库。
+
+**app 侧的改动**
+
+1. `board/linker_scripts/link.sct`：`LR_IROM1` / `ER_IROM1` 从 `0x08000000 0x00080000` 改成 `0x08010000 0x00070000`。
+2. `SConstruct`：加 `env.Append(CPPDEFINES = ['USER_VECT_TAB_ADDRESS', 'VECT_TAB_OFFSET=0x00010000'])`。
+
+**上板过程中定位到的四个问题（都已修）**
+
+1. **boot 里 FPU 没使能**。整个工程按硬件浮点编译（`-mfpu=fpv4-sp-d16 -mfloat-abi=hard`），
+   自己实现 `SystemInit` 时必须补 `SCB->CPACR |= (3<<20)|(3<<22)`。否则执行第一条浮点指令就
+   触发 `UFSR.NOCP`（`CFSR = 0x00080000`）HardFault，表现为板子刚起来就死。
+2. **boot 走 RT-Thread 启动流程但没有板级初始化**。`RT_USING_USER_MAIN` 会走 `rtthread_startup`，
+   而 boot 没有 `board.c`、堆没初始化，启动阶段就挂。去掉 `RT_USING_USER_MAIN`，让启动文件直接调 `main()`。
+   副作用是 boot 从 17.6 KB 降到 **8.4 KB Code**（总共约 12 KB）。
+3. **`SConscript` 里写 `Return('')` 会破坏构建**。`building.py` 的 `PrepareBuilding` 会
+   `objs = SConscript('SConscript', ...)`，拿到字符串（后来是元组）后 `objs.extend(...)` 报
+   `'tuple' object has no attribute 'extend'`。必须写成 `objs = []` + `Return('objs')`。
+4. **启动文件被编译两次**。`boot/SConscript` 和 `boot/SConstruct` 都加了 `applications/SConscript`，
+   链接报 `L6235E: More than one section matches selector - cannot all be FIRST/LAST`。根目录的
+   `SConscript` 只返回空组，`applications` 只由 `SConstruct` 加一次。
+
+**关于时钟（重要）**
+
+boot 里自己用直接写寄存器的方式把时钟配到 168 MHz（HSI 16 MHz → PLL M=8 / N=168 / P=2），
+和 app 的 `SystemClock_Config()` 参数完全一致。原因是实测从 boot 跳过去以后，app 自己那段
+时钟配置没有生效（`RCC->CFGR` 一直是 0，系统停在 16 MHz）。boot 先配好之后，app 的
+`HAL_RCC_OscConfig` 看到 PLL 已按相同参数在跑会直接返回 OK。
+
+**关于向量表（重要，踩了很久）**
+
+app 编译的是 **`packages/stm32f4_cmsis_driver-latest/Source/Templates/system_stm32f4xx.c`**，
+不是 `board/CubeMX_Config/Src/system_stm32f4xx.c`——后者根本没有被编译，改它没有任何效果。
+正确的做法是在 app 的构建里定义 `USER_VECT_TAB_ADDRESS` 和 `VECT_TAB_OFFSET=0x00010000`，
+packages 那份文件里有 `#if !defined(VECT_TAB_OFFSET)`，会采用外部定义的值。
+判断方法：反汇编 app 的 `SystemInit`，看写进 `SCB->VTOR` 的常量是 `0x08000000` 还是 `0x08010000`。
+
+**验证（2026-12-08，板上）**
+
+- boot 编译 0 错误，Code=8,462、RO=3,830、RW=280、ZI=1,600。
+- app 编译 0 错误、14 警告（与改前一致）。
+- 烧录：`boot.bin` → 0x08000000，`rtthread.bin` → 0x08010000。
+- J-Link 读数：
+  - `SCB->VTOR = 0x08010000`（向量表已搬过去）；
+  - `RCC->CFGR = 0x0000940A`（SW=PLL、AHB/1、APB1/4、APB2/2，即 168 MHz）；
+  - halt 时 `PC` 落在 0x0801xxxx（app 区）、`IPSR = 000`（无异常）。
+- `rtu_suite.ps1 -Port COM6` **38 项全过**。注意：**刚烧录完立刻跑第一次可能只有 34/38**，
+  失败项是读输入寄存器返回异常码 04（AI 还没采完第一轮），等几秒复跑即 38/38。
+
+**局限 / 下一步**
+
+- 还没有升级功能：boot 不校验 CRC、不写 Flash，只是跳转；app 非法时进死循环。
+- 第二步：把升级镜像存到 FAL 的 `download` 分区，校验 CRC 后搬进 app 区；app 侧接收升级包并置标志。
+- 烧录脚本要两条 `loadfile`（boot 和 app 分别写），我之前那种单独烧 `rtthread.bin` 到 0x08000000 的做法不再适用。
+- **重新生成 app 工程后要跑 `python -I remove_c99.py project.uvprojx`**：scons 生成时会把 `--c99`
+  塞进 MiscControls，armclang 不认这个参数（这次的 19 个编译错误就是它引起的）。

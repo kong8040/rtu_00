@@ -8,7 +8,10 @@
 ## 0. 工作区状态（交接时，2026-12-08）
 
 - 固件仓库 `D:/code/rtu/project`（git，分支 master）。
-- 本次（2026-12-08）做完两件事，见 **0.2**：AI 换算适配新板（第 41 节，已上板验证）、UART2 的 RS485 收发修好（第 42 节，硬件拆 R150，已上板验证）。
+- 本次（2026-12-08）做完的事，见 **0.2**：AI 换算适配新板（第 41 节）、UART2 的 RS485 收发修好（第 42 节）、
+  串口 RTU 主站全部功能验证（第 43 节）、长应答分块发送修好（第 44 节）、**Bootloader 第一步（第 45 节）**。
+- **地址布局已变**：boot 占 0x08000000~0x0800FFFF（12 KB），**app 从 0x08010000 开始**。
+  烧录必须两条：`loadfile boot/boot.bin 0x08000000` + `loadfile rtthread.bin 0x08010000`。
 - 板子上烧的是 2026-12-08 的构建（Code=320,208），工作区代码与之一致。
 - **工作区没有未提交的代码改动**；本文件的更新单独提交（文档提交，不含代码）。
 - `applications/base/serial_port.h`：`CFG_PORT_SHARE_CONSOLE` 现在是 1（开机默认控制台）；运行中按一下按键就能在配置口和控制台之间切，串口测试不用再改这个宏（第 34 节）。
@@ -22,6 +25,14 @@
 - **UART2 的 RS485 收发通了**（fix-log 第 42 节）：根因是 Q12 基极被 R150 + R158 分压钳在 0.58 V，一直导通拉低 DE；**拆掉 R150** 就正常。`rtu_suite.ps1 -Port COM6` 38 项全过，烧录前后各一次。485 转接器测完已拔掉，要再测先插回并确认 COM 号（**两个 CH340 的号会互换，先发 `ps` 看是不是控制台**）。
 - **串口 Modbus RTU 主站上板验证完成**（fix-log 第 43 节）：配成主站后轮询 8 个点位（功能码 01/03/04、UINT16/INT16/UINT32/FLOAT/BOOL、ratio、双站号），取值全部正确；云端下行写 `u16`/`i16`（-1234 补码 0xFB2E）/`u32`（70000 多寄存器）全部正确；输入寄存器、不存在的 tag、超范围值三类非法下行都被拒绝；异常码、超时静默、坏 CRC、应答站号错位下主站都不卡死，超时恢复后自愈。测完已恢复从站模式。测试脚本 `rtu_serial/mkserialmaster.py`（写主站配置）、`rtu_slave_sim.ps1`（加了 `-Baud`）。
 - **长应答分块发送已修好**（fix-log 第 44 节）：串口从站 255 字节的长应答原来分成 2~8 块发送、块间空档 17~42 ms，远超 Modbus RTU 的 3.5 字符间隔，第三方主站会把一个应答当成多个坏帧丢弃。根因是 `board_uart.c` 的 `tx_bufsz = 64`，驱动的发送循环一次只搬得进 64 字节、批间要重新调度。**改成 320**（`_serial_fifo_tx_blocking_buf` 一次 put 就能装下满帧，一次 transmit 发完）。改动是 `board/ports/board_uart.c` 一处 + 注释，每口多约 256 字节堆。板上验证：38 项无回归；第一块大小 128 → 192 字节，块间空档 23 → 8 ms；剩余的分批经对照实验确认是 USB 转接器的读缓冲（短帧延迟约 16 ms），不是板子停顿。**没有示波器，绝对确认还需要抓 TX 脚**。
+
+- **Bootloader 第一步完成**（fix-log 第 45 节）：`project/boot/` 是同一仓库下的独立 Keil 工程，
+  自己的 `SConstruct`/`rtconfig.h`/`link.sct`/`template.uvprojx`，用 `scons --target=mdk5` 生成。
+  boot 是裸机（关掉 `RT_USING_USER_MAIN`），约 12 KB，负责：开 FPU、把时钟配到 168 MHz、
+  校验 app 向量表、跳转。**app 从 0x08010000 开始**（`link.sct` 已改，向量表偏移用构建宏
+  `USER_VECT_TAB_ADDRESS` + `VECT_TAB_OFFSET=0x00010000` 设在 `SConstruct` 里）。
+  板上验证：`SCB->VTOR=0x08010000`、`RCC->CFGR=0x940A`（168 MHz）、RTU 38 项全过。
+  **还没做**：升级功能（boot 不校验 CRC、不写 Flash）。
 
 ## 0.1 2026-12-02~04 新增（均已提交，工作区干净）
 
@@ -141,7 +152,7 @@
 3. **以太网驱动死循环（已修复，f441172）**：修复前没有稳定复现，只证明修复后未再出现。
 4. **AI 前端**：电流型还是电压型、有没有标准信号源，最后板上测试时核对；PT100 不做。
 5. **掉电检测（479b910）**：VIN 端子没接电源，÷11 换算和 7V/9V 阈值只按原理图推算，**接上 9~36V 后要用 `power_test` 的 `VIN now` 和万用表核对**；只做检测和日志，不触发动作（储能小、250ms 一圈来不及做 Flash 操作）。
-6. 4G：`AT+QICLOSE` 300ms 超时警告；专用卡 APN 要接 `apn_cfg`（还没接）；4G 上真实 MQTT 没验证（需要外网 broker，没有连第三方服务器）；4G 上连不通的地址 connect 阻塞约 18 秒，已用 `soft_wdg_allow` 放宽看门狗（mqtt 45 秒、主站 30 秒），上限没量过。
+6. 4G：`AT+QICLOSE` 300ms 超时警告；专用卡 APN 已接 `apn_cfg`（第 29 节，`244b3b8`，`apn_cfg` 非空才发 `AT+QICSGP`，改的是 packages，`pkgs --update` 后要重新 `git apply patches/at_device_ec200x_apn.patch`）；4G 上真实 MQTT 没验证（需要外网 broker，没有连第三方服务器）；4G 上连不通的地址 connect 阻塞约 18 秒，已用 `soft_wdg_allow` 放宽看门狗（mqtt 45 秒、主站 30 秒），上限没量过。
 7. **网络出口（db4bb52）**：出厂默认 `AUTO_CELLULAR_FIRST`（4G 优先），局域网调试要把 `system_cfg.netdev_default` 配成 `ETH_CH`；已建立的连接不迁移、优先网卡恢复后不主动切回。4G 不可用时回退 e0 没验证。
 8. 以太网 MAC 固定 100M 全双工；DHCP 未在有 DHCP 的网络验证。
 9. `hashmap.h` 末尾多余 token 警告保留；`hexstr_to_int` 的 `FFFFFFFF` 与 -1 同值。
