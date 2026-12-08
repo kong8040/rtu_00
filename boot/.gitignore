@@ -1,0 +1,11 @@
+# 生成文件不入库（和仓库根的 .gitignore 保持同一套规则）
+project.uvprojx
+project.uvoptx
+project.uvguix.*
+build/
+*.bin
+*.axf
+*.log
+*.map
+.sconsign.dblite
+__pycache__/

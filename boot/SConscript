@@ -1,0 +1,8 @@
+# 这个文件只有一个作用：让 PrepareBuilding 和 app 的根 SConscript 递归扫描到这里时
+# 拿到空组，不要把 boot 的源码编进 app。
+# boot 自己的构建由 boot/SConstruct 直接调用 applications/SConscript 完成。
+# 返回值的写法要和 app 的根 SConscript 一致（Return 变量名），直接 Return([]) 会让
+# PrepareBuilding 拿到元组、报 'tuple' object has no attribute 'extend'。
+objs = []
+
+Return('objs')

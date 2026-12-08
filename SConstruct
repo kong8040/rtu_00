@@ -59,6 +59,12 @@ Export('env')
 Export('RTT_ROOT')
 Export('rtconfig')
 
+# app 从 0x08010000 开始（前 64 KB 是 bootloader），向量表要跟着搬。
+# packages 里的 system_stm32f4xx.c 支持用这两个宏覆盖：打开 USER_VECT_TAB_ADDRESS，
+# 并把 VECT_TAB_OFFSET 设成 0x10000，SystemInit 里就会写 SCB->VTOR = 0x08010000。
+# 注意不是改 board/CubeMX_Config/Src/system_stm32f4xx.c——那份没有被编译。
+env.Append(CPPDEFINES = ['USER_VECT_TAB_ADDRESS', 'VECT_TAB_OFFSET=0x00010000'])
+
 SDK_ROOT = os.path.abspath('./')
 
 if os.path.exists(SDK_ROOT + '/libraries'):

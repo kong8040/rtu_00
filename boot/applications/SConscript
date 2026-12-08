@@ -1,0 +1,24 @@
+import os
+from building import *
+
+cwd = GetCurrentDir()
+TOP_ROOT = os.path.normpath(os.path.join(cwd, '..', '..'))
+
+src = Split('''
+boot_main.c
+''')
+
+# 芯片的启动文件（复位向量、__main、SystemInit 调用）
+src += [os.path.join(TOP_ROOT, 'packages', 'stm32f4_cmsis_driver-latest',
+                     'Source', 'Templates', 'arm', 'startup_stm32f407xx.s')]
+# 注意：boot 不编译 app 的 system_stm32f4xx.c。
+# 那份 SystemInit 会把 PLL 配到 168 MHz，app 的 SystemInit 再配一次时已经不在复位状态，
+# 实测会导致 app 时钟不对、网络超时、被软看门狗反复复位。
+# boot 保持复位默认的 HSI 16 MHz，SystemInit 由 boot_main.c 提供空实现。
+
+path = [cwd]
+path += [os.path.join(TOP_ROOT, 'board', 'CubeMX_Config', 'Inc')]
+
+group = DefineGroup('Boot', src, depend = [''], CPPPATH = path)
+
+Return('group')

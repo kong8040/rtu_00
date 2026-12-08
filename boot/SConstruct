@@ -1,0 +1,67 @@
+import os
+import sys
+
+# boot 是 project/ 下的子目录，依赖目录都在上一级
+TOP_ROOT = os.path.normpath(os.path.join(os.getcwd(), '..'))
+RTT_ROOT = os.path.join(TOP_ROOT, 'rt-thread')
+
+sys.path = sys.path + [os.path.join(RTT_ROOT, 'tools')]
+try:
+    from building import *
+except Exception:
+    print('Cannot found RT-Thread root directory, please check RTT_ROOT')
+    exit(-1)
+
+TARGET = 'boot.' + rtconfig.TARGET_EXT
+
+DefaultEnvironment(tools=[])
+env = Environment(tools = ['mingw'],
+    AS = rtconfig.AS, ASFLAGS = rtconfig.AFLAGS,
+    CC = rtconfig.CC, CFLAGS = rtconfig.CFLAGS,
+    AR = rtconfig.AR, ARFLAGS = '-rc',
+    CXX = rtconfig.CXX, CXXFLAGS = rtconfig.CXXFLAGS,
+    LINK = rtconfig.LINK, LINKFLAGS = rtconfig.LFLAGS)
+env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
+
+if rtconfig.PLATFORM in ['iccarm']:
+    env.Replace(CCCOM = ['$CC $CFLAGS $CPPFLAGS $_CPPDEFFLAGS $_CPPINCFLAGS -o $TARGET $SOURCES'])
+    env.Replace(ARFLAGS = [''])
+    env.Replace(LINKCOM = env["LINKCOM"] + ' --map boot.map')
+
+Export('env')
+Export('RTT_ROOT')
+Export('rtconfig')
+
+# __RT_KERNEL_SOURCE__ 在内核的 SConscript 里是按文件（LOCAL_CPPDEFINES）加给
+# rt-thread/src 的，boot 生成的 Keil 工程没把这个按文件宏写进去，导致 clock.c 等
+# 看不到 rt_sched_* 的声明。这里全局定义一次，boot 是独立小程序，没有副作用。
+# APP_VECT_TAB_OFFSET=0：boot 和 app 共用一份 system_stm32f4xx.c，
+# app 的向量表在 0x08010000，boot 必须留在 0x08000000，否则 boot 的 SysTick
+# 会跑到 app 的中断处理里去。
+env.Append(CPPDEFINES = ['STM32F407xx', 'USE_HAL_DRIVER', '__RT_KERNEL_SOURCE__',
+                         'APP_VECT_TAB_OFFSET=0'])
+
+# boot 不编译 board/ 下的驱动，但 HAL 驱动要能找到 board.h 和 stm32f4xx.h。
+# 注意不能把 TOP_ROOT 加进来：那会让 #include <rtconfig.h> 解析到 app 的配置。
+# packages 里的 CMSIS/HAL 头文件路径原来是 packages 的 SConscript 加的，boot 不带那些
+# SConscript，所以这里显式写上。
+env.Append(CPPPATH = [
+    os.path.join(TOP_ROOT, 'board'),
+    os.path.join(TOP_ROOT, 'board', 'CubeMX_Config', 'Inc'),
+    os.path.join(TOP_ROOT, 'packages', 'CMSIS-Core-latest', 'Include'),
+    os.path.join(TOP_ROOT, 'packages', 'stm32f4_cmsis_driver-latest', 'Include'),
+    os.path.join(TOP_ROOT, 'packages', 'stm32f4_hal_driver-latest', 'Inc'),
+    os.path.join(TOP_ROOT, 'packages', 'stm32f4_hal_driver-latest', 'Inc', 'Legacy'),
+])
+
+# prepare building environment
+objs = PrepareBuilding(env, RTT_ROOT, has_libcpu=False)
+
+rtconfig.BSP_LIBRARY_TYPE = None
+
+# boot 自己的代码
+objs.extend(SConscript(os.path.join(os.getcwd(), 'applications', 'SConscript'),
+                       variant_dir='build/applications', duplicate=0))
+
+# make a building
+DoBuilding(TARGET, objs)
