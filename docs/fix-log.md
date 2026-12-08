@@ -24,8 +24,8 @@
 | main | da60511 | 已完成，板上验证 |
 | data_pool | 52dfb50、77df83d、fc7e340 | 已完成，板上验证 |
 | IO（DI/DO/脉冲/掉电保持） | ef5d290、ba1bd70、285d49a | 已完成，板上验证 |
-| AI（CS1237） | b4e3133、41d8cd4、663d47a、7ccc555 | 已完成，通信和换算验证，数值准确度未验证 |
-| 串口 | c194de5、7151d19 | 部分验证（UART2 回环未测） |
+| AI（CS1237） | b4e3133、41d8cd4、663d47a、7ccc555 | 已完成，换算自测板上通过（16 项 ALL PASS），数值准确度待硬件核对，见第 41 节 |
+| 串口 | c194de5、7151d19 | UART2 的 RS485 发送方向已由硬件修好（拆 R150），RTU 从站 38 项板上通过，见第 42 节 |
 | UDP 配置通道、e0 网络参数 | eab2ea8、ddf99ef | 已完成，上位机联调 |
 | Modbus 从站、TCP 服务 | 4d0e5d1（原样导入）、36f8b2a、cb60f01、f441172 | 已重写，Modbus TCP 板上验证通过；RTU 帧层只验证编译，待串口业务线程接入，见第 12 节 |
 | 串口业务线程 | 7331067 | 已完成，配置口板上验证；Modbus RTU 未上板，见 10.5 节 |
@@ -38,13 +38,14 @@
 | 网络出口策略 | db4bb52 | 已完成，板上验证；4G 上真实 MQTT 未验证，见第 22 节 |
 | 掉电检测 | 479b910 | 已完成，判定逻辑板上验证；VIN 没接电源，换算和阈值未用真实电压核对，见第 23 节 |
 | lwIP PBUF 池缩小 | 0c48139 | 已完成，板上压测，见第 24 节 |
-| 控制台串口测 RTU 从站 | c004a16 | 38 项全过（控制台串口上）；UART2 的 RS485 硬件不通，见第 25 节 |
+| 控制台串口测 RTU 从站 | c004a16 | 38 项全过（控制台串口上）；UART2 的 RS485 硬件不通，见第 25 节；UART2 已修好，见第 42 节 |
 | 串口 Modbus 主站 | b89b5e1 | 控制台串口加模拟从站板上验证；UART2 未验证，见第 26 节 |
 | 删除透传枚举 | 5ec3c6b | 已完成，cfg_test 验证，见第 27 节 |
 | 从站应答延时 | f7c67e4 | 已完成，控制台串口测试版验证，见第 28 节 |
 | 4G 专用卡 APN | 244b3b8 | 已完成，命令生效验证；真正的专网卡未验证，见第 29 节 |
 | NTP 校时 | 77ade5c | 已完成，4G 和以太网公网验证，见第 30 节 |
 | 条件控制剩余项验证、第一版关闭线程 | 7a6127b | 已完成，见第 31 节 |
+| UART2 的 RS485 发送方向 | 无（硬件改：拆 R150） | 已完成，RTU 从站 38 项板上通过，见第 42 节 |
 
 ---
 
@@ -1632,3 +1633,121 @@
 **局限**：4G 信息每 10 秒才刷新一次；`AT+CEREG?` 只反映 LTE 的 EPS 注册，Cat.1 模块没有 2G/3G 回落的场景；VIN 的 ÷11 换算和 7V/9V 阈值仍未上真实电源核对（第 32 节遗留）。
 
 **上位机（Tool 仓库）**：状态结构同步到 184 字节，状态页去掉版本号和在线状态，新增本地时间、4G 详情（型号/信号/注网/IP）、供电电压；状态文字走资源，中英文随界面切换。
+
+---
+
+## 41. 模拟量换算适配新板 JW02_1V1（已修改，板上验证）
+
+**背景**：硬件改为 `rtu/hardware/JW02_1V1_sch.pdf`，模拟量前端重做，第 15 页与 `JW02_Sch.pdf` 的差异：
+
+| 项目 | 老板 JW02 | 新板 JW02_1V1 |
+|---|---|---|
+| 采样电阻 | 249R（AIN_x 对 AIN_COM） | **56R 0.10%**（AIN_x 经 56R 下到 GND_AISO 回线） |
+| 输入端 | 差分，iDAC 给 1.65 V 偏置 | 单端，GS8554 电压跟随器，**无偏置** |
+| ADC 参考 | 内部 VREF_1V65 | **REF3025 外部 2.5 V**（REFI/REFO 经 0R 都接 AVREF_2V5） |
+| 满量程差分 | ±1.65 V | **±1.25 V**（= VREF/(2×PGA)） |
+| 电压型 | 有（未实现） | 原理图上 R337=0R、R338=DNP，**本版不焊分压，只做电流型** |
+
+**换算推导**：`V_ADC = I × 56`，`V_FS = 2.5/2/1 = 1.25 V`，`LSB = 2.5/(2×8388607) = 1.490116e-7 V`，
+电流系数 `2.5×1000/(2×8388607×56) = 2.660922e-6 mA/code`。
+20 mA → 1.120 V → 码值 7,516,192；4 mA → 0.224 V → 码值 1,503,238；满量程码值对应 22.3214 mA。
+
+**与 ChatGPT 分享文档（CS1237采集公式参数）核对**：LSB、电流系数、20 mA 码值、量程利用率 89.60%、4051 地址表全部一致。不采纳该文档的三条建议：① 采样率改 1280 Hz（有效位从 21.5 掉到 19 位，工频抑制变差，轮询一圈 4 s 对 RTU 够用）；② 电压型常数 8.857（本板不焊分压，用不了）；③ 新增 `zero_cal/full_cal/ADC_L/ADC_H` 字段（现有 `slope/offset` 等价，不加字段）。
+
+**修改**
+
+1. `applications/base/ai.c`：常量换成 `ADC_VREF_V = 1.25f`、`SHUNT_OHM = 56.0f`、`CURRENT_RANGE_MA = 22.3214f`；`ai_convert` **删掉 `VOLTAGE_TYPE` 分支**，mode 只认 `CURRENT_TYPE`。
+2. `applications/base/ai.h`：注释里的量程说明改为 56Ω / 1.25V；`ai_convert` 的 mode 说明改为"只有电流型"。
+3. `applications/config/config.c`：校验从 `mode > VOLTAGE_TYPE` 改为 `mode != CURRENT_TYPE`（保留字段和枚举，只拒绝电压型）。
+4. `applications/base/ai_test.c`：`test_convert` 的电压型用例删掉，电流用例换成 22.3214 mA / 4 mA 码值 1503238 / 20 mA 码值 7516192；`show_status` 的 mode 打印改成只认电流型（电压型配置时报"unsupported"）。
+5. `board/ports/board_ai/board_ai.c`：`SETTLE_MS` 500 → 400（10 Hz 转换周期 100 ms，400 ms 覆盖 4 个周期，Σ-Δ 滤波器已建立）。
+
+**保留（按用户 2026-12-04 决定）**：上位机和下位机的 `CURRENT_TYPE`/`VOLTAGE_TYPE` 配置字段、`ai_cfg.mode`、上位机模式下拉框都留着，只是固件里电压型的分支删掉。
+
+**验证（2026-12-08，板上，控制台 COM6）**
+
+编译：0 错误、14 警告（与上一版同类别，多 1 个是 `board_ai.c` 注释改动带出的），Code=320,208、RO=55,372。
+换算的期望值另在本机按 float32 单精度逐个复核过（`(float)code × CURRENT_RANGE_MA / 8388607`）：
+满量程 22.3214283 mA、20 mA 码值 7516192、4 mA 码值 1503238、12 mA 码值 4509715、单码值 2.6609218e-6 mA，与 `ai_test.c` 里写的期望值全部吻合。
+
+`ai_test` **16 项 ALL PASS**：
+
+```
+current: full scale code is 22.3214 mA                   PASS
+current: 20 mA is code 7516192                           PASS
+current: 4 mA is code 1503238                            PASS
+current: 12 mA is exactly half way between 4 and 20 mA   PASS
+current: 0 code is 0 mA                                  PASS
+current: one code is 2.660922e-6 mA                      PASS
+negative codes give 0, like the old code                 PASS
+voltage mode rejected by this board, the value is left alone  PASS
+unknown mode rejected and the value is left alone        PASS
+NULL output rejected                                     PASS
+select 0..7 and read each address back                   PASS
+channel out of range rejected and the selection kept     PASS
+read_analog / ai_raw_code: channel out of range and NULL PASS
+board ai: NULL arguments rejected                        PASS
+channel count never exceeds the board                    PASS
+```
+
+`ai_test status`：`mode: current (mA), channels 8/8 (configured/board), adc first ready 308 ms, init 615 ms`，
+`adc config register: 0x40 (expect 0x40)`；`ai0`、`ai1` 码值 8388607（满量程，未接信号饱和），`ai2`~`ai7` 码值 -683 ~ -727、换算后 0.000 mA。
+`ps` 里 `ai` 线程在跑（pri 10、栈 0x600、占用 19%），说明 `init_ai` 的电流型检查没有误挡默认配置。
+
+**仍未验证（需要硬件配合）**：
+- REFI（pin1）实测是否 2.5 V（REFO 若还在输出会拉偏）；
+- 56R 实际贴片值；
+- 12 mA 标准源打一个点，用 `code × 2.5 / 2 / 8388607 / 56 × 1000` 与万用表对比，确认没有 2 倍误差；
+- 通道 1~8 与端子 AIN_01~AIN_08 的对应（74HC4051 的 Y0=pin13=AIN1、Y7=pin4=AIN8）；
+- 端子第 9 脚（AIN_COM）的实际接法。
+
+以上 5 项都要万用表或标准信号源，没有就到此为止；换算的算术和代码路径已经验证完，剩下的是硬件本身的偏差。
+
+---
+
+## 42. UART2 的 RS485 发送方向修复：硬件拆掉 R150（2026-12-08，无代码改动，板上验证）
+
+**背景**：第 35、36 节记录的是「电脑→板子通、板子→电脑不通」，定位到 RS485 方向控制电路：
+UART2 经隔离器到 U26（MAX3485），DE/RE 由 Q12（MMBT3904）从 TXD 做自动方向控制。
+Q12 基极同时挂在 R150（4.7k 到 VISO_3V3）和 R158（1k 到 TXD）上，TXD 发低电平时
+基极仍有约 0.58 V 分压，MMBT3904 已经导通并被 BE 结钳在 0.7 V，集电极把 DE 拉低，
+发送器始终关闭。接收方向不受影响（RE 同时为低），所以表现为「能收不能发」。
+
+**修改（硬件，用户操作）**：**拆掉 R150**（基极到 VISO_3V3 的上拉）。
+
+拆掉之后基极只剩 R158 1k 到 TXD：
+
+| TXD | Q12 | DE | 发送器 |
+|---|---|---|---|
+| 空闲高 | 导通 | 0 V | 关闭，接收正常 |
+| 发低电平 | 关断 | 被 R157 拉高 | 打开，驱动 A/B |
+| 发高电平 | 导通 | 0 V | 关闭，总线靠 R149~R152 偏置维持 |
+
+这是标准的单管自动方向控制接法，与数据手册的参考电路一致。
+
+**验证（2026-12-08，板上）**
+
+固件烧录第 41 节的版本（Code=320,208），COM6 接 USB-485 转接器（接 J9 的 A/B），
+115200 8N1，跑 `D:/code/rtu/mqtt_tools/rtu_serial/rtu_suite.ps1 -Port COM6`，
+**38 项全部通过**，烧录前后各跑一次，两次都是 38/38：
+
+- 读 6 项：线圈、离散输入、输入寄存器（AI、脉冲）、125 个寄存器上限、超硬件范围读 0；
+- 写 7 项：单线圈、多线圈 0x0F、回读校验；
+- 异常码 13 项：功能码不支持（01）、无数据区（02）、数量 0/超限（03）、地址越界（02）、
+  跨硬件边界（02 且不写入）、字节数不匹配（03）；
+- 不应答 9 项：坏 CRC、其它站号、截断帧、广播不回应但确实执行；
+- 超长帧 2 项：300 字节丢帧后能正常恢复；
+- 连续 200 次请求全部应答。
+
+单次探测帧 `01 01 00 00 00 08 3D CC` → `01 01 01 00 51 88`，应答 6 字节、往返 62~78 ms。
+
+**局限**：测完把 485 转接器拔掉了（用户要求不再测），所以没有长时压测、没测多站号、
+没测 1200/9600 等低波特率。Modbus RTU 从站在 UART2 上的验证到此完成，
+串口主站（`bll/mb_serial_master_bll`）仍未在 UART2 上验证。
+
+**注意两个 CH340 的 COM 号会互换**：板子上有两个 CH340（控制台 UART1 和 485 转接器），
+VID/PID 完全相同（`VID_1A86&PID_7523`），拔插后 Windows 会把 COM 号在它们之间重新分配。
+测试前必须先确认端口对的是哪一个，否则会把 Modbus 帧发到控制台。
+判别方法：发一行 `ps`，能打出完整任务表和 `msh >` 提示符的就是控制台。
+本次就踩到了这个坑：开始 COM6 是 485（38/38 通过），拔插 J-Link 期间 485 掉了，
+COM6 变成控制台，同一脚本变成 0/38、回的全是 `msh >` 和 `command not found` 文本。
