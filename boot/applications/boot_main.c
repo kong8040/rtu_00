@@ -1,6 +1,8 @@
 #include <rtthread.h>
 #include <stm32f4xx.h>
 
+#include "boot_upgrade.h"
+
 /*
  * Bootloader 第一步：校验 app 并向 app 跳转。
  *
@@ -137,9 +139,19 @@ static void jump_to_app(uint32_t sp, uint32_t pc)
 int main(void)
 {
     uint32_t sp, pc;
+    upgrade_header_t hdr;
 
     /* 先把时钟配到和 app 一致的 168 MHz，再跳转 */
     clock_config_168m();
+
+    /*
+     * 有升级镜像就装上去。upgrade_pending 会先校验整段镜像的 CRC32，
+     * 校验不过就不动 app 区——所以这里失败也只是保持旧 app，不会把板子搞砖。
+     */
+    if(upgrade_pending(&hdr) == 1)
+    {
+        (void)upgrade_apply(&hdr);
+    }
 
     if(!app_is_valid())
     {

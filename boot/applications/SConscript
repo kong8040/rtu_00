@@ -6,6 +6,7 @@ TOP_ROOT = os.path.normpath(os.path.join(cwd, '..', '..'))
 
 src = Split('''
 boot_main.c
+boot_upgrade.c
 ''')
 
 # 芯片的启动文件（复位向量、__main、SystemInit 调用）

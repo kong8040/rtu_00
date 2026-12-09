@@ -121,9 +121,9 @@
 #define ARCH_ARM_CORTEX_M
 #define ARCH_ARM_CORTEX_M4
 
-/* RT-Thread Components: boot 不用 RT-Thread 的启动流程，
- * 启动文件直接调用 main()。打开 USER_MAIN 会走 rtthread_startup，
- * 而 boot 没有板级初始化（堆没初始化），实测启动阶段就挂。 */
+/* RT-Thread Components: the bootloader does not use the RT-Thread startup flow.
+ * The startup file calls main() directly. Enabling USER_MAIN would run
+ * rtthread_startup, but boot has no board init (no heap) and hangs there. */
 
 #define MSH_USING_BUILT_IN_COMMANDS
 

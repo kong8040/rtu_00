@@ -44,3 +44,4 @@ RTE/
 settings/
 *.uvguix*
 cconfig.h
+build_*.log

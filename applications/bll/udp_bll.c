@@ -19,8 +19,8 @@
 
 /* 接收缓冲比最长的合法请求帧（525 字节）大，更长的包被截断后过不了校验。
  * 缓冲是静态的，只有这一个任务使用 */
-static uint8_t rx_buf[CFG_TOOL_MAX_REPLY + 16];
-static uint8_t tx_buf[CFG_TOOL_MAX_REPLY + 16];
+static uint8_t rx_buf[CFG_TOOL_MAX_FRAME + 16];
+static uint8_t tx_buf[CFG_TOOL_MAX_FRAME + 16];
 
 /* 处理一包，返回 1 表示需要在发完应答后复位 */
 static int handle_packet(int sock, int len, const udp_m_peer_t *peer)

@@ -5,6 +5,7 @@
 #include "sys/sys_time.h"
 #include "common/crc.h"
 #include "config_tool.h"
+#include "upgrade.h"
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -252,6 +253,15 @@ int handle_config_tool(const uint8_t *buf, uint16_t len, uint8_t *out, uint16_t 
     case STATUS_CMD:
         return do_status(buf, out, out_size);
     case UPGRADE:
+    {
+        uint16_t uerr = CFG_TOOL_ERR_UNSUPPORTED;
+
+        if(upgrade_chunk_handle(data, dlen, &uerr) != 0)
+        {
+            return reply_error(out, buf, uerr);
+        }
+        return reply_ok(out, buf, 0);
+    }
     default:
         return reply_error(out, buf, CFG_TOOL_ERR_UNSUPPORTED);
     }

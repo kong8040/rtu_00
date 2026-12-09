@@ -2,7 +2,7 @@ from building import *
 
 cwd = GetCurrentDir()
 # config_tool 只处理一帧请求，不依赖网络层；升级命令暂时关闭，等 Bootloader 批
-src = ['config.c', 'config_store.c', 'config_test.c', 'config_tool.c', 'config_tool_test.c']
+src = ['config.c', 'config_store.c', 'config_test.c', 'config_tool.c', 'config_tool_test.c', 'upgrade.c']
 CPPPATH = [cwd]
 
 group = DefineGroup('config', src, depend = [''], CPPPATH = CPPPATH)

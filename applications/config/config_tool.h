@@ -27,6 +27,11 @@
 #define CFG_TOOL_HEADER         6       /* '#' 到 DATA 之前 */
 #define CFG_TOOL_OVERHEAD       9       /* 帧头 6 + CRC 2 + '*' 1 */
 #define CFG_TOOL_MAX_REPLY      (CFG_TOOL_OVERHEAD + 4 + CFG_TOOL_CHUNK)   /* 4 为 rw_req_t 的大小 */
+/* 升级命令一帧带一个 1 KB 的镜像块：cnt/len/isLast/crc/fileLength(20) + data(1024) */
+#define CFG_TOOL_UPGRADE_DATA   1024
+#define CFG_TOOL_MAX_UPGRADE    (CFG_TOOL_OVERHEAD + 20 + CFG_TOOL_UPGRADE_DATA)
+/* 接收缓冲要按两者较大的来 */
+#define CFG_TOOL_MAX_FRAME      CFG_TOOL_MAX_UPGRADE   /* 升级帧 1053 > 应答帧 525 */
 
 enum
 {

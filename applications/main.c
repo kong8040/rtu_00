@@ -5,6 +5,7 @@
 #include "sys/sys_time.h"
 #include "config/config.h"
 #include "config/config_tool.h"
+#include "config/upgrade.h"
 #include "base/io.h"
 #include "base/ai.h"
 #include "net/net_if.h"
@@ -40,6 +41,13 @@ int main(void)
     {
         LOG(INFO, "config: some parts use default values\n");
     }
+
+    /*
+     * 清掉外部 Flash 里的升级头。能跑到这里说明 boot 已经把镜像装进内部 Flash 了，
+     * download 分区里那个「待安装」标志不再需要。boot 自己也会擦，这里再兜一次底：
+     * 万一将来 boot 的擦除又出问题，app 起来就把标志清掉，不会每次开机重装一遍。
+     */
+    upgrade_clear_pending();
 
     /* 设备状态页：把状态采集挂到配置协议上（4G、以太网、MQTT、Modbus 主从站） */
     config_tool_set_status_hook(device_status_fill);
