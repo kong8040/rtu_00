@@ -61,7 +61,8 @@
   - 串口透传、`MBRTU_TO_TCP` 枚举删除，校验模式上限收到主站（第 27 节）。
   - 从站 `response_delay` 应答延时（第 28 节）。
   - 4G 专用卡 APN：`apn_cfg` 非空才发 `AT+QICSGP`，改的是 packages，补丁 `patches/at_device_ec200x_apn.patch`，**`pkgs --update` 后要重新 `git apply`**（第 29 节）。
-  - **NTP 校时**（第 30 节）：开机联网后校一次，`ntp_test [服务器]` 命令；**经 4G 走模块自带的 `AT+QNTP`**（at_device 的 AT 套接字层经 4G 收不到 UDP 应答，原因没查清，**所以 4G 上除 NTP 外的真实数据收发都没验证过**），经以太网走 UDP SNTP；模块上报的 `+QNTP` 时间数值是 UTC；设备固定东八区；`sys/task` 新增 `task_create_temp`（会退出的短任务栈放主堆，常驻任务才放 CCM）。
+  - **NTP 校时**（第 30 节）：开机联网后校一次，`ntp_test [服务器]` 命令；**经 4G 走模块自带的 `AT+QNTP`**（at_device 的 AT 套接字层经 4G 收不到 UDP 应答，原因没查清），经以太网走 UDP SNTP；模块上报的 `+QNTP` 时间数值是 UTC；设备固定东八区；`sys/task` 新增 `task_create_temp`（会退出的短任务栈放主堆，常驻任务才放 CCM）。
+  - **4G 数据面已验证**（第 47 节，2026-12-09）：MQTT 上下行经公网 broker 双向打通，**4G 上的 TCP 是通的**；UDP 收包的问题仍在，所以 NTP 仍走 `AT+QNTP`。
   - **条件控制线程第一版关闭**（`main.c` 的 `ENABLE_CONDITION_CONTROL` 默认 0，代码和配置保留；第 31 节），关闭前补验证了小于阈值、跟随、取反、同路覆盖、通道越界。
   - 长按 5 秒恢复默认已验证（第 32 节）。**测这个会清掉调试 IP**，用 `D:/code/rtu/mqtt_tools/rtu_serial/setip.py <当前IP> <新IP>`（UDP 配置通道：连接、读写偏移 97、提交、重启）写回；电脑上 192.168.1.100 有别的设备的静态 ARP 条目（TTL=64），排查 IP 时看 TTL（板子是 255）。
   - **自测命令总开关 `ENABLE_SELF_TEST`**（第 33 节）：`rtconfig.h` 里默认 1；发布版设 0 时所有 `*_test.c` 和 `ntp_test` 编译成空，实测省 51,884 字节（约 50.7KB）Flash。板级调试命令（`board_*`、`cell_at`、`ccm_info`）不受影响。
@@ -130,7 +131,7 @@
 | **串口业务线程** | **配置口板上验证；Modbus RTU 未上板** | 7331067、77f738e | 见 fix-log 10.5。单任务，业务口跑 Modbus RTU 从站（按站号过滤，广播不应答），配置口只处理 `#…*` 帧；静态缓冲，去掉 malloc |
 | **Modbus TCP 主站、数据池上传** | **本机从站/broker 板上验证** | 见 0.1 | fix-log 第 18、20 节 |
 | **CCM 内存优化、PBUF 池缩小** | **板上验证** | 2309825、0c48139 | fix-log 第 19、24 节 |
-| **网络出口、掉电检测、RESTART_HOLD** | **板上验证；4G 真实 MQTT、真实 VIN 电压未验证** | db4bb52、479b910、b6cd1d1 | fix-log 第 21~23 节 |
+| **网络出口、掉电检测、RESTART_HOLD** | **板上验证；4G 真实 MQTT 已验证（第 47 节）；真实 VIN 电压未验证** | db4bb52、479b910、b6cd1d1 | fix-log 第 21~23 节 |
 | **空闲任务 + 软件看门狗** | **板上验证；长按 5 秒恢复默认未验证** | f88aee3、6b6b7bf | 见 fix-log 第 15 节。`base/soft_wdg`（任务注册、每圈上报、10 秒超时复位）+ `bll/idle_bll`（250ms 一圈，软件狗正常才喂硬件狗，运行灯 1Hz，长按 5 秒恢复默认，定时重启改用 `sys_time_get` 且要求 `enable_restart`）；udp、tcp_srv、serial 三个任务已接入上报 |
 
 ### 3.1 新板的硬件（来自 PIN_Define.xlsx）
@@ -146,7 +147,7 @@
 
 ## 4. 板上验证状态
 
-**已验证**：串口、外部 Flash（Winbond 8MB）、LED/按键、ADC 读数链路、片内 RTC、看门狗喂狗路径、以太网（静态 IP ping、长 ping、大包、插拔）、4G（注册、拿 IP、ping、net_probe）、config（cfg_test、wipe/corrupt/重启、opt 持久化）、时间（DS1302 1000 次突发读、闰日、复位同步）、main 开机流程、IO（边界、DO 保持、空白全关、脉冲）、AI（CS1237 通信、通道选通；**2026-12-08 ai_test 16 项 ALL PASS，新板 56Ω/1.25V 换算生效**）、UDP 配置通道（广播搜索、连接、分块读写、提交、改 IP、恢复默认、500 次单播）、目录分层后行为不变、**Modbus TCP（本次：37 项功能测试 + 连续 8 轮 + 300 次快速连接压测，含粘包/拆包/异常码/连接数上限/非法协议标识关闭连接）**、**配置口串口帧（本次：广播/连接/读配置/坏 CRC 不应答/Modbus 帧不应答/截断帧不应答，共 6 项 + 400 次连续连接）**、**空闲任务和软件看门狗（f88aee3：任务列表、三个任务注册并每圈上报、udp 超时触发复位、定时重启、运行灯 1Hz、WDI 引脚翻转）**、**UART2 上的 Modbus RTU 从站（2026-12-08：拆 R150 后 `rtu_suite.ps1` 38 项全过，烧录前后各一次）**。
+**已验证**：串口、外部 Flash（Winbond 8MB）、LED/按键、ADC 读数链路、片内 RTC、看门狗喂狗路径、以太网（静态 IP ping、长 ping、大包、插拔）、4G（注册、拿 IP、ping、net_probe）、config（cfg_test、wipe/corrupt/重启、opt 持久化）、时间（DS1302 1000 次突发读、闰日、复位同步）、main 开机流程、IO（边界、DO 保持、空白全关、脉冲）、AI（CS1237 通信、通道选通；**2026-12-08 ai_test 16 项 ALL PASS，新板 56Ω/1.25V 换算生效**）、UDP 配置通道（广播搜索、连接、分块读写、提交、改 IP、恢复默认、500 次单播）、目录分层后行为不变、**Modbus TCP（本次：37 项功能测试 + 连续 8 轮 + 300 次快速连接压测，含粘包/拆包/异常码/连接数上限/非法协议标识关闭连接）**、**配置口串口帧（本次：广播/连接/读配置/坏 CRC 不应答/Modbus 帧不应答/截断帧不应答，共 6 项 + 400 次连续连接）**、**空闲任务和软件看门狗（f88aee3：任务列表、三个任务注册并每圈上报、udp 超时触发复位、定时重启、运行灯 1Hz、WDI 引脚翻转）**、**UART2 上的 Modbus RTU 从站（2026-12-08：拆 R150 后 `rtu_suite.ps1` 38 项全过，烧录前后各一次）**、**4G 上的 MQTT 上下行（2026-12-09：公网 broker 双向验证，见第 47 节）**。
 
 **未验证**：DS1302 备用电池断电保持；AI 数值准确度（REFI 是否真 2.5 V、56Ω 实际贴片值、标准信号源单点、通道与端子对应、AIN_COM 接法）、拔掉 CS1237 的报错；UART2 的长时压测、多站号、9600 低波特率下的长帧（第 44 节的空档问题）；上位机串口配置口；coreMQTT 实际连 broker；`board_wdt 0` 后 1.6s 复位（物理 WDI 状态未复核）；上位机 WPF 界面按钮本身。
 
@@ -165,7 +166,7 @@
 3. **以太网驱动死循环（已修复，f441172）**：修复前没有稳定复现，只证明修复后未再出现。
 4. **AI 前端**：电流型还是电压型、有没有标准信号源，最后板上测试时核对；PT100 不做。
 5. **掉电检测（479b910）**：VIN 端子没接电源，÷11 换算和 7V/9V 阈值只按原理图推算，**接上 9~36V 后要用 `power_test` 的 `VIN now` 和万用表核对**；只做检测和日志，不触发动作（储能小、250ms 一圈来不及做 Flash 操作）。
-6. 4G：`AT+QICLOSE` 300ms 超时警告；专用卡 APN 已接 `apn_cfg`（第 29 节，`244b3b8`，`apn_cfg` 非空才发 `AT+QICSGP`，改的是 packages，`pkgs --update` 后要重新 `git apply patches/at_device_ec200x_apn.patch`）；4G 上真实 MQTT 没验证（需要外网 broker，没有连第三方服务器）；4G 上连不通的地址 connect 阻塞约 18 秒，已用 `soft_wdg_allow` 放宽看门狗（mqtt 45 秒、主站 30 秒），上限没量过。
+6. 4G：`AT+QICLOSE` 300ms 超时警告；专用卡 APN 已接 `apn_cfg`（第 29 节，`244b3b8`，`apn_cfg` 非空才发 `AT+QICSGP`，改的是 packages，`pkgs --update` 后要重新 `git apply patches/at_device_ec200x_apn.patch`）；**4G 上的 MQTT 上下行已验证**（第 47 节，公网 broker，TCP 通、UDP 仍不通）；**没验证**：真实云平台、弱信号长时间运行与断线重连、专网 APN 的实际注册；4G 上连不通的地址 connect 阻塞约 18 秒，已用 `soft_wdg_allow` 放宽看门狗（mqtt 45 秒、主站 30 秒），上限没量过。
 7. **网络出口（db4bb52）**：出厂默认 `AUTO_CELLULAR_FIRST`（4G 优先），局域网调试要把 `system_cfg.netdev_default` 配成 `ETH_CH`；已建立的连接不迁移、优先网卡恢复后不主动切回。4G 不可用时回退 e0 没验证。
 8. 以太网 MAC 固定 100M 全双工；DHCP 未在有 DHCP 的网络验证。
 9. `hashmap.h` 末尾多余 token 警告保留；`hexstr_to_int` 的 `FFFFFFFF` 与 -1 同值。

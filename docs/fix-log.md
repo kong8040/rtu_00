@@ -2066,3 +2066,50 @@ UART1 的 CH340 没插，所以用一个临时开关把配置口映射到 UART2 
   （app 区被擦了的话 `app_is_valid()` 不通过，boot 停在死循环等 J-Link）。
 - 没有版本回滚、没有 A/B 分区，只有一个 app 区。
 - 串口通道只在 115200 下测过；改波特率后每帧传输时间会变，上位机的应答超时（1.5 s）够不够要重看。
+
+## 47. 4G 数据面验证：MQTT 上下行经公网 broker 打通（2026-12-09，无代码改动，板上验证）
+
+**背景**
+
+4G 之前只验证到网这一层：模块注册、`AT+QIACT` 拿到 IP（10.8.14.80）、DNS 解析、
+模块自带 `AT+QNTP` 校时。真实的 TCP/UDP 数据收发一直没验过，
+起因是第 30 节发现经 4G 的 UDP SNTP 收不到应答（at_device 的 AT 套接字层，原因没查清）。
+所以不能判断「4G 只用于 MQTT 上行」这条路到底通不通。
+
+**测法**
+
+不改代码，只用配置和公网 broker：
+
+1. UDP 配置通道写 `mqtt_cfg`：`enable=1`、`server="test.mosquitto.org"`、`port=1883`、
+   `client_id="rtu-4g-t1"`、`clean_session=1`、无用户名密码、
+   `subscribe_topic="jz/rtu4g/down"`、`publish_topic="jz/rtu4g/up"`；
+2. `system_cfg.netdev_default` 改成 `CELLULAR_CH`（0），让 MQTT 只走 4G；
+3. COMMIT + RESTART，等 4G 初始化完成；
+4. 电脑上用一个手写的最小 MQTT 3.1.1 客户端订阅 `jz/rtu4g/up`、向 `jz/rtu4g/down` 发布。
+   （paho 装不上——pip 走代理时好时坏，就没依赖它；客户端只用标准库 socket。）
+
+**结果（全部通过）**
+
+- 状态页：`flags = 0x7F`（4G 网卡存在、4G 拿到地址、以太网链路 up、MQTT 已启用、**MQTT 已连上**），
+  `cell_ip = 10.141.232.214`，`mqtt_server = test.mosquitto.org`，`csq = 11`（信号偏弱），`reg = 42`。
+- **上行**：电脑订阅到板子经 4G 发出的 JSON，每 5 秒一帧，
+  内容如 `{"DI0":false,...,"DO3":false,"AI0":"22.321",...}`，正常。
+- **下行**：向 `jz/rtu4g/down` 发布 `{"DO1":true}`，下一帧上行里 `DO1` 变成 `true`；
+  再发 `{"DO1":false}`，MODBUS TCP 读线圈（地址 0 和 16 各读 16 位）全为 0，确认执行且复位干净。
+- 结论：**4G 上的 TCP 数据收发是通的**（MQTT 就是 TCP），双向都验证过。
+  第 30 节那个「4G 上 UDP 收不到应答」的问题仍然存在且没查，
+  所以 NTP 还是走模块自带的 `AT+QNTP`，不走 UDP。
+
+**测完的恢复**
+
+把测试前的配置块（`mqtt_cfg` 312 字节 + `system_cfg`）原样写回、COMMIT、重启，
+回读整块配置与测试前逐字节一致（6824 字节全等）；状态页回到 `flags = 0x67`（MQTT 未启用），
+`mqtt_server` 回到 192.168.1.208，板子仍是 v1.00。
+
+**局限**
+
+- 信号弱（CSQ 11），**没有测长时间运行的稳定性**：断线重连、4G 掉线后恢复、
+  弱信号下的吞吐，都没覆盖。
+- 只在公网 broker（test.mosquitto.org）上测，**没有接真实云平台**（需要账号和产品/设备三元组）。
+- 下行的 JSON 只测了 DO（布尔），AI 阈值、主站点位等其它 tag 经 4G 的下行没测。
+- 用的是一次性 topic（`jz/rtu4g/*`），没有测与其它设备共用一个 broker 时的 topic 冲突。
