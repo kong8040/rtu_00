@@ -63,6 +63,7 @@
   - 4G 专用卡 APN：`apn_cfg` 非空才发 `AT+QICSGP`，改的是 packages，补丁 `patches/at_device_ec200x_apn.patch`，**`pkgs --update` 后要重新 `git apply`**（第 29 节）。
   - **NTP 校时**（第 30 节）：开机联网后校一次，`ntp_test [服务器]` 命令；**经 4G 走模块自带的 `AT+QNTP`**（at_device 的 AT 套接字层经 4G 收不到 UDP 应答，原因没查清），经以太网走 UDP SNTP；模块上报的 `+QNTP` 时间数值是 UTC；设备固定东八区；`sys/task` 新增 `task_create_temp`（会退出的短任务栈放主堆，常驻任务才放 CCM）。
   - **4G 数据面已验证**（第 47 节，2026-12-09）：MQTT 上下行经公网 broker 双向打通，**4G 上的 TCP 是通的**；UDP 收包的问题仍在，所以 NTP 仍走 `AT+QNTP`。
+  - **MQTT 断线重连已验证**（第 48 节）：broker 侧把连接踢掉后，5 轮都在 4.2~11.7 秒内恢复（平均 7.6 秒）。**没测 4G 链路本身断开**（模块掉网、PDP 去激活、换 IP）。
   - **条件控制线程第一版关闭**（`main.c` 的 `ENABLE_CONDITION_CONTROL` 默认 0，代码和配置保留；第 31 节），关闭前补验证了小于阈值、跟随、取反、同路覆盖、通道越界。
   - 长按 5 秒恢复默认已验证（第 32 节）。**测这个会清掉调试 IP**，用 `D:/code/rtu/mqtt_tools/rtu_serial/setip.py <当前IP> <新IP>`（UDP 配置通道：连接、读写偏移 97、提交、重启）写回；电脑上 192.168.1.100 有别的设备的静态 ARP 条目（TTL=64），排查 IP 时看 TTL（板子是 255）。
   - **自测命令总开关 `ENABLE_SELF_TEST`**（第 33 节）：`rtconfig.h` 里默认 1；发布版设 0 时所有 `*_test.c` 和 `ntp_test` 编译成空，实测省 51,884 字节（约 50.7KB）Flash。板级调试命令（`board_*`、`cell_at`、`ccm_info`）不受影响。
