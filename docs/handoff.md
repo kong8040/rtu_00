@@ -8,11 +8,12 @@
 ## 0. 工作区状态（交接时，2026-12-08）
 
 - 固件仓库 `D:/code/rtu/project`（git，分支 master）。
-- 本次（2026-12-08）做完的事，见 **0.2**：AI 换算适配新板（第 41 节）、UART2 的 RS485 收发修好（第 42 节）、
-  串口 RTU 主站全部功能验证（第 43 节）、长应答分块发送修好（第 44 节）、**Bootloader 第一步（第 45 节）**。
-- **地址布局已变**：boot 占 0x08000000~0x0800FFFF（12 KB），**app 从 0x08010000 开始**。
+- 本次（2026-12-08~09）做完的事，见 **0.2**：AI 换算适配新板（第 41 节）、UART2 的 RS485 收发修好（第 42 节）、
+  串口 RTU 主站全部功能验证（第 43 节）、长应答分块发送修好（第 44 节）、**Bootloader 第一步（第 45 节）**、
+  **Bootloader 第二步：升级功能（第 46 节）**。
+- **地址布局已变**：boot 占 0x08000000~0x0800FFFF（约 10 KB），**app 从 0x08010000 开始**。
   烧录必须两条：`loadfile boot/boot.bin 0x08000000` + `loadfile rtthread.bin 0x08010000`。
-- 板子上烧的是 2026-12-08 的构建（Code=320,208），工作区代码与之一致。
+- 板子上烧的是 2026-12-09 的构建（Code=321,104），工作区代码与之一致。
 - **工作区没有未提交的代码改动**；本文件的更新单独提交（文档提交，不含代码）。
 - `applications/base/serial_port.h`：`CFG_PORT_SHARE_CONSOLE` 现在是 1（开机默认控制台）；运行中按一下按键就能在配置口和控制台之间切，串口测试不用再改这个宏（第 34 节）。
 - 生成文件不入库：`project.uvoptx`、`project.uvprojx`、`rtthread.bin`、`JLinkLog.txt`、`*.bak`、`build/`、`rt-thread/`、`packages/`。
@@ -28,11 +29,20 @@
 
 - **Bootloader 第一步完成**（fix-log 第 45 节）：`project/boot/` 是同一仓库下的独立 Keil 工程，
   自己的 `SConstruct`/`rtconfig.h`/`link.sct`/`template.uvprojx`，用 `scons --target=mdk5` 生成。
-  boot 是裸机（关掉 `RT_USING_USER_MAIN`），约 12 KB，负责：开 FPU、把时钟配到 168 MHz、
+  boot 是裸机（关掉 `RT_USING_USER_MAIN`），约 10 KB，负责：开 FPU、把时钟配到 168 MHz、
   校验 app 向量表、跳转。**app 从 0x08010000 开始**（`link.sct` 已改，向量表偏移用构建宏
   `USER_VECT_TAB_ADDRESS` + `VECT_TAB_OFFSET=0x00010000` 设在 `SConstruct` 里）。
   板上验证：`SCB->VTOR=0x08010000`、`RCC->CFGR=0x940A`（168 MHz）、RTU 38 项全过。
-  **还没做**：升级功能（boot 不校验 CRC、不写 Flash）。
+
+- **Bootloader 第二步：升级功能完成**（fix-log 第 46 节）：app 通过 UDP 的 `UPGRADE` 命令
+  分块（1024 字节/块）把镜像写进外部 Flash 的 `download` 分区（偏移 0x00100000）——
+  头 32 字节在分区 0、镜像从分区 0x1000 开始，中间隔一个 4 KB 扇区方便清标志；
+  收完校验 CRC32、写头、800 ms 后重启。boot 看到头就校验、把镜像搬进 app 区、擦头、跳转。
+  **踩了很久的坑**：boot 里对 SPI Flash 的擦除一直不生效（读全对、写全无），
+  根因是 `cs_high()` 拉高片选前没等 SPI 的 `BSY` 清零，写使能/擦除这种短命令被截断认错，
+  WEL 永远置不起来。修好后把「故意去掉 app 侧清除」的镜像装进去再刷回旧版，
+  复位不再被重装，验证通过。app 启动时仍调 `upgrade_clear_pending()` 兜底。
+  **还没做**：串口通道的升级没测；没有回滚和 A/B 分区。
 
 ## 0.1 2026-12-02~04 新增（均已提交，工作区干净）
 
