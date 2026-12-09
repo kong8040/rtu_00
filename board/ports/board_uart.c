@@ -9,8 +9,16 @@
  */
 #define BOARD_TEST_BIZ_ON_CONSOLE   0
 
+/*
+ * 临时测试开关：1 时把上位机配置口映射到 uart2（USB 转 485 接在 COM6 上），
+ * 业务口 0 同时停用。用来在没有 UART1 转串口的情况下测串口升级。提交前必须是 0。
+ */
+#define BOARD_TEST_CFG_ON_UART2     0
+
 /* 下标就是端口编号；NULL 表示预留的端口，板子上没有 */
-#if BOARD_TEST_BIZ_ON_CONSOLE
+#if BOARD_TEST_CFG_ON_UART2
+static const char *uart_name[BOARD_UART_COUNT] = { RT_NULL, RT_NULL, "uart2" };
+#elif BOARD_TEST_BIZ_ON_CONSOLE
 static const char *uart_name[BOARD_UART_COUNT] = { "uart1", RT_NULL, "uart1" };
 #else
 static const char *uart_name[BOARD_UART_COUNT] = { "uart2", RT_NULL, "uart1" };
