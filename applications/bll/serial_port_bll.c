@@ -203,6 +203,17 @@ int init_serial_port_bll(void)
         {
             LOG(ERR, "serial task register soft wdg failed\n");
         }
+#if !CFG_PORT_SHARE_CONSOLE
+        /*
+         * 开机默认就把 UART1 切到配置口：上位机串口连上即可用，不需要按按键。
+         * 控制台和日志会一起摘到 nullcon，uart1 上只有配置帧，应答不会被日志打脏。
+         * 需要看控制台时短按一下按键切回去。
+         */
+        if(serial_port_bll_config_mode(1) != 0)
+        {
+            LOG(ERR, "default config mode failed, console kept\n");
+        }
+#endif
     }
     return ret;
 }

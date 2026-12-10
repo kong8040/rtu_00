@@ -168,14 +168,17 @@ int init_serial_port(void)
         }
     }
 
-#if !CFG_PORT_SHARE_CONSOLE
-    ready += open_config_port();
-#else
-    /* 端口不打开，但缓冲和波特率先接好，短按切换时直接用 */
+    /*
+     * 配置口不在这里打开：控制台和配置口是同一个 uart1 设备，这里直接 open 会和控制台
+     * 抢同一个驱动，日志会混进应答里。统一入口是 serial_port_bll 的 config_mode_on()：
+     * 先把控制台摘到 nullcon，再按配置口参数重新打开。这里只把缓冲和波特率准备好。
+     */
     m = &serial_port_mng[SERIAL_PORT_CONFIG];
     m->recv_buf = cfg_recv_buf;
     m->recv_size = SERIAL_CFG_RECV_SIZE;
     port_baud[SERIAL_PORT_CONFIG] = SERIAL_CFG_BAUD;
+#if !CFG_PORT_SHARE_CONSOLE
+    ready++;    /* 开机就由 bll 切到配置口，算一个可用端口 */
 #endif
     return ready;
 }

@@ -18,11 +18,12 @@
 #define SERIAL_CFG_RECV_SIZE    1300    /* 上位机口接收缓冲，网口同值，不会 IP 分片 */
 
 /*
- * 1：开机时 UART1 留给控制台，上位机口不打开（调试期默认）；
- * 0：开机时 UART1 作上位机配置口。
+ * 0：开机时 UART1 作上位机配置口（默认）。控制台和日志一起摘到 nullcon，
+ *    这条线上只有配置帧，应答不会被日志打脏，上位机插上串口就能连。
+ * 1：开机时 UART1 留给控制台，配置口不打开（以前调试期的默认值）。
  * 两个值都不影响运行时的按键切换：短按可以在配置口和控制台之间来回切（见 serial_port_bll）。
  */
-#define CFG_PORT_SHARE_CONSOLE  1
+#define CFG_PORT_SHARE_CONSOLE  0
 
 typedef struct
 {
