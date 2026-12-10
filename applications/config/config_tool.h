@@ -111,7 +111,7 @@ CFG_STATIC_ASSERT(connect_size, sizeof(connect_reply_t) == 28);
 CFG_STATIC_ASSERT(calibration_size, sizeof(calibration_time_data_t) == 8);
 
 /* 设备状态应答的 DATA：定长结构，字段顺序和上位机的 ToolStatus 一致 */
-#define CFG_TOOL_STATUS_SIZE    184
+#define CFG_TOOL_STATUS_SIZE    192
 typedef struct
 {
     uint32_t uptime_sec;
@@ -123,7 +123,7 @@ typedef struct
     char     eth_mask[20];
     char     eth_gw[20];
     char     mqtt_server[50];
-    char     version[10];
+    char     version[18];
     uint16_t year;              /* 设备本地时间 */
     uint8_t  month;
     uint8_t  day;

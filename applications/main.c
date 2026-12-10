@@ -1,4 +1,6 @@
 
+#include <stdio.h>
+
 #include "sys/log.h"
 #include "sys/device_status.h"
 #include "sys/delay_m.h"
@@ -25,9 +27,40 @@
 char version[20] = "v1.00";
 int version_code = 2544;
 
+/*
+ * 版本号用构建时间，格式 yymmddHHMM，例如 2612101037。
+ * 用 __DATE__ / __TIME__ 在编译时定下来，每次重新编译自动更新，
+ * 不用手工维护，也不会出现源码和固件版本对不上的情况。
+ */
+static void version_stamp(char *out, int size)
+{
+    static const char mon[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *d = __DATE__;       /* "Dec 10 2026" */
+    const char *t = __TIME__;       /* "10:37:00" */
+    int m, day, year;
+
+    for(m = 0; m < 12; m++)
+    {
+        if(d[0] == mon[m * 3] && d[1] == mon[m * 3 + 1] && d[2] == mon[m * 3 + 2])
+        {
+            break;
+        }
+    }
+    m += 1;
+    day = (d[4] == ' ') ? (d[5] - '0') : ((d[4] - '0') * 10 + (d[5] - '0'));
+    year = (d[7] - '0') * 1000 + (d[8] - '0') * 100 + (d[9] - '0') * 10 + (d[10] - '0');
+
+    /* yy mm dd HH MM，共 10 个字符 */
+    snprintf(out, (size_t)size, "%02d%02d%02d%c%c%c%c",
+             year % 100, m, day, t[0], t[1], t[3], t[4]);
+}
+
 int main(void)
 {
     int ret;
+
+    /* 版本号取构建时间，先填好，后面 CONNECT 和状态页都会用到 */
+    version_stamp(version, sizeof(version));
 
     LOG(INFO, "start running, version:%s\n", version);
 
