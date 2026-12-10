@@ -42,28 +42,47 @@ static const mb_slave_ops_t *slave_ops;
 /* 软件看门狗的 id，任务建好后才注册，注册前上报会被忽略 */
 static volatile int wdg_id = -1;
 
-/* 处理配置口的一帧，返回 1 表示需要在发完应答后复位 */
+/*
+ * 处理配置口的一帧。
+ * '#' 开头、'*' 结尾的走配置协议；**其它帧按 Modbus RTU 从站处理**——
+ * 和旧版固件一样，同一个串口既能读配置也能读 Modbus 状态，上位机不用切换端口。
+ * 返回 1 表示需要在发完应答后复位。
+ */
 static int handle_config_frame(serial_port_mng_t *m)
 {
     int reply;
     uint8_t cmd;
+    int n;
+    uint8_t addr;
 
-    if(m->recv_len < CFG_TOOL_OVERHEAD || m->recv_buf[0] != '#' ||
-       m->recv_buf[m->recv_len - 1] != '*')
+    if(m->recv_len >= CFG_TOOL_OVERHEAD && m->recv_buf[0] == '#' &&
+       m->recv_buf[m->recv_len - 1] == '*')
     {
-        return 0;
-    }
-    cmd = m->recv_buf[CMD];
-    reply = handle_config_tool(m->recv_buf, m->recv_len, cfg_tx_buf, sizeof(cfg_tx_buf), NULL);
-    if(reply <= 0)
-    {
-        /* 负数是这一帧不需要应答（不完整、CRC 错） */
-        return 0;
-    }
-    serial_port_send(SERIAL_PORT_CONFIG, cfg_tx_buf, (uint16_t)reply);
+        cmd = m->recv_buf[CMD];
+        reply = handle_config_tool(m->recv_buf, m->recv_len, cfg_tx_buf, sizeof(cfg_tx_buf), NULL);
+        if(reply <= 0)
+        {
+            /* 负数是这一帧不需要应答（不完整、CRC 错） */
+            return 0;
+        }
+        serial_port_send(SERIAL_PORT_CONFIG, cfg_tx_buf, (uint16_t)reply);
 
-    /* 只有命令执行成功才复位，失败的应答 STATUS 为 0xFF */
-    return (cmd == RESTART || cmd == RESTORE_DEFAULT) && cfg_tx_buf[STATUS] == 0;
+        /* 只有命令执行成功才复位，失败的应答 STATUS 为 0xFF */
+        return (cmd == RESTART || cmd == RESTORE_DEFAULT) && cfg_tx_buf[STATUS] == 0;
+    }
+
+    /* 不是配置帧：按 Modbus RTU 从站处理，站号取业务口 0 的配置（上位机默认用 1） */
+    addr = mb_serial_cfg[0].slave.addr;
+    if(addr < MB_ADDR_MIN || addr > MB_ADDR_MAX)
+    {
+        addr = MB_ADDR_MIN;
+    }
+    n = mb_rtu_handle(slave_ops, addr, m->recv_buf, m->recv_len, mb_tx_buf, sizeof(mb_tx_buf));
+    if(n > 0)
+    {
+        serial_port_send(SERIAL_PORT_CONFIG, mb_tx_buf, (uint16_t)n);
+    }
+    return 0;
 }
 
 /* 处理业务口的一帧 Modbus RTU 请求 */
