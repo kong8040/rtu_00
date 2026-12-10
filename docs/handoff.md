@@ -15,7 +15,7 @@
   烧录必须两条：`loadfile boot/boot.bin 0x08000000` + `loadfile rtthread.bin 0x08010000`。
 - 板子上烧的是 2026-12-09 的构建（Code=321,104），工作区代码与之一致。
 - **工作区没有未提交的代码改动**；本文件的更新单独提交（文档提交，不含代码）。
-- `applications/base/serial_port.h`：`CFG_PORT_SHARE_CONSOLE` 现在是 1（开机默认控制台）；运行中按一下按键就能在配置口和控制台之间切，串口测试不用再改这个宏（第 34 节）。
+- `applications/base/serial_port.h`：`CFG_PORT_SHARE_CONSOLE` 现在是 **0**（2026-12-10 起，开机默认就是上位机配置口，日志和控制台摘到 nullcon）。**开机看不到日志**，要看控制台短按一下按键（第 51 节）。
 - 生成文件不入库：`project.uvoptx`、`project.uvprojx`、`rtthread.bin`、`JLinkLog.txt`、`*.bak`、`build/`、`rt-thread/`、`packages/`。
 - 上位机 `D:/code/rtu/Tool` 是独立 git 仓库，**2026-12-04 已按模块提交**：通信层 32 位寄存器（`d77ee3b`）、寄存器表 32 位布局（`2b108c8`）、IO 状态显示（`1ec90ad`）、`RESTART_HOLD` 文字和选项（`ba956e2`）、Modbus 地址表（`bc4502b`）、系统页「同步时间」按钮（`081e3a1`）、IO 状态页左边距（`77d8687`）。`ConfigBlob` 实际 6824 字节，与固件断言一致。**条件控制页按用户决定不做**。**未验证**：Modbus TCP 主站真实联调（需要一台对端从站）、界面按钮实机操作。
 - 备份分支 `backup-1123`（指向 89ea233）：保存被撤销的 map_port 重写和 data_pool 原样导入，确定不要了可删。
@@ -95,7 +95,7 @@
 - 目标：RTU 固件，STM32F407VE，RT-Thread 5.3.0，BSP stm32f407-lckfb-skystar，Keil MDK（armclang V6.23）。
 - 旧代码只参考 `D:/code/rtu/rtu_s`（只读）。`D:/code/rtu/p/applications` 不再参考。上位机 `D:/code/rtu/Tool`（C# WPF，.NET Framework 4.7.2）。原理图 `D:/code/rtu/hardware`（JW02_Sch.pdf、PIN_Define.xlsx；PDF 没有 poppler，可以用 `pdftotext -layout` 提取文字）。
 - Env：`D:/soft/env-windows-v2.0.0/env-windows/.venv/Scripts`（scons、python）。J-Link：`D:/Program Files/SEGGER/JLink_V976`。Keil：`D:/Program Files/Keil_v5/core/UV4/UV4.exe`，armclang 在 `core/ARM/ARMCLANG/bin`。
-- **控制台串口 COM7，115200（2026-12-02 起；之前是 COM6）**（UART1，CH340）。端口号会随 USB 重插变化。`CFG_PORT_SHARE_CONSOLE = 1` 时 UART1 留给控制台，上位机配置口暂时不能用串口，走 UDP。
+- **控制台串口 COM7，115200（2026-12-02 起；之前是 COM6）**（UART1，CH340）。端口号会随 USB 重插变化。`CFG_PORT_SHARE_CONSOLE = 0` 时 UART1 是上位机配置口（现在默认），**控制台要在开机后短按按键才切出来**。
 - **网络**：板子用网线直连电脑的以太网口。电脑以太网口有 192.168.1.208（另外还有 192.168.0.208、192.168.8.208），无线网卡 192.168.1.162 也在同一网段，路由度量相同——发往板子的包可能从无线出去，测试时要以太网地址作源地址（`ping -S 192.168.1.208`；Python 测试脚本要 `sock.bind(('192.168.1.208', 0))`）。板子**当前调试 IP 192.168.1.30**（通过上位机协议写进 Flash），默认配置仍是 192.168.1.100。
 - 构建：新增/删除源文件后 `scons --target=mdk5` → `python -I remove_c99.py project.uvprojx` → `UV4.exe -r project.uvprojx -j0 -o 日志`；只改已有文件直接 `UV4.exe -r`。**生成工程前必须关闭 Keil**。UV4 退出码有警告时也是 1，要用日志里的 ` 0 Error(s)` 判断是否成功。
 - 烧录：`JLink.exe -device STM32F407VE -if SWD -speed 4000 -autoconnect 1 -ExitOnError 1 -CommanderScript <脚本>`，脚本内容 `h / loadfile rtthread.bin 0x08000000 / r / g / qc`。
